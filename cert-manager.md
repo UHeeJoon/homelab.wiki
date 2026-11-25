@@ -1,16 +1,16 @@
 # cert-manager
 
-## 무엇을
+## 구성
 
 - jetstack 차트 **v1.21.3**, ns `cert-manager` (`apps/operators/cert-manager.yaml`, 2026-11-25 설치).
 - Pod 3개: `cert-manager`(발급), `cainjector`(웹훅 설정에 CA 주입), `webhook`(Certificate 리소스 검증).
 
-## 왜
+## 용도
 
 - **KServe 가 필수로 요구**한다. KServe 컨트롤러의 admission 웹훅은 TLS 인증서가 필요하고, KServe 차트는 그 인증서를 cert-manager 리소스(`Issuer selfsigned-issuer` + `Certificate serving-cert` → Secret `kserve-webhook-server-cert`)로 만든다.
 - 나중에 내부 TLS 가 필요해지면 같은 도구로 발급한다. 외부 TLS 는 지금 Cloudflare 가 담당하므로 공개 인증서(ACME) 발급은 아직 설정하지 않았다.
 
-## 어떻게
+## 주요 설정
 
 | 값 | 설정 | 이유 |
 |---|---|---|

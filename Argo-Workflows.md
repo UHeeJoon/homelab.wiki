@@ -1,17 +1,17 @@
 # Argo Workflows
 
-## 무엇을
+## 구성
 
 - argo-helm 차트 **2.0.18** (앱 v4.1.6), ns `argo` (`apps/operators/argo-workflows.yaml`, 2026-11-25 설치).
 - `argo-workflows-workflow-controller`(워크플로 실행), `argo-workflows-server`(UI/API, `workflows.ascode.click`).
 
-## 왜
+## 용도
 
 - kube-chatops MLOps 의 **학습 파이프라인**(데이터 추출 → 학습 → 평가 → MLflow 등록)을 쿠버네티스 Pod 단계로 돌리기 위해서.
 - CronWorkflow 로 정기 재학습, n8n 에서 API 로 수동 재학습을 트리거할 수 있다.
 - Argo CD 와 같은 생태계라 CRD/UI 가 익숙하고, 단계별 로그와 아티팩트가 남는다. Airflow/Kubeflow 보다 가볍다.
 
-## 어떻게: 설정과 이유
+## 주요 설정
 
 | 값 | 설정 | 이유 |
 |---|---|---|

@@ -1,12 +1,12 @@
 # GitOps 배포 흐름
 
-## 무엇을
+## 구성
 
 - Argo CD v3.4.3 (ns `cicd`)가 이 저장소의 **`release` 브랜치**를 읽어 클러스터를 맞춘다.
 - `bootstrap/root-app.yaml`의 `root` App이 `apps/**`를 읽어 Application을 만든다 (평평한 app-of-apps).
 - `bootstrap/`은 Argo CD가 관리하지 않는다 (Argo CD 자신, Cilium 값). 클러스터를 새로 만들 때 직접 설치한다.
 
-## 어떻게
+## 배포 파이프라인
 
 ```mermaid
 flowchart LR
@@ -41,7 +41,7 @@ flowchart LR
 
 각 Project의 `sourceRepos`에는 **실제로 쓰는 저장소만** 넣는다. 새 Helm 저장소를 쓰려면 먼저 여기에 추가해야 한다.
 
-## App 공통 설정과 이유
+## App 공통 설정
 
 | 설정 | 이유 |
 |---|---|

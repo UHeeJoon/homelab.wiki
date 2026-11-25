@@ -1,6 +1,6 @@
 # 스토리지: Longhorn
 
-## 무엇을
+## StorageClass
 
 - Longhorn 1.11.2. StorageClass:
   - `longhorn-prod` (기본, reclaim **Retain**) → PVC 를 지워도 볼륨이 남는다. 정리할 때 PV/볼륨을 따로 지운다.
