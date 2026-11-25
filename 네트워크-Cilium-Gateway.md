@@ -1,12 +1,14 @@
 # 네트워크: Cilium, Gateway API, NetworkPolicy
 
-## Cilium
+> 공유기 포트를 하나도 열지 않고 Cloudflare Tunnel 로 서비스를 공개하고, 클러스터 안 통신은 기본 차단 후 필요한 것만 연다.
+> Cilium v1.19.4 · Gateway API · `bootstrap/cilium-values.yaml`, `apps/networking/`, `components/platform/network-policies/`
 
-- v1.19.4. **VXLAN 터널 모드** (실제 동작). `bootstrap/cilium-values.yaml`에는 `native`로 적혀 있어 **불일치** → 다음 `helm upgrade` 전에 맞출 것.
-- kube-proxy 대체, Hubble UI (`hubble.ascode.click`).
-- LB-IPAM: LoadBalancer IP 풀 192.168.123.200-210.
+## 풀려는 문제
 
-## 외부에서 들어오는 길
+집 네트워크라서 고정 공인 IP 도 없고, 공유기 포트를 열어 클러스터를 인터넷에 직접 노출하고 싶지도 않았다.
+또 테넌트가 들어오면서, 한 네임스페이스의 파드가 다른 네임스페이스(특히 플랫폼의 DB 나 Vault)에 마음대로 접속할 수 없어야 했다.
+
+## 동작 방식
 
 ```mermaid
 flowchart LR
@@ -18,45 +20,78 @@ flowchart LR
   AG --> R2[HTTPRoute → Service]
 ```
 
-HTTPRoute 만 만들면 클러스터 안에서만 보인다. 터널 파일에 호스트를 넣어야 밖에서 열린다.
+1. 브라우저가 `https://<이름>.ascode.click` 으로 접속하면 Cloudflare 가 받는다. HTTPS 는 Cloudflare 에서 끝난다.
+2. **Cloudflare Tunnel** 은 집 안의 `cloudflared` 가 Cloudflare 쪽으로 먼저 연결을 열어 두는 방식이다. 그래서 공유기 포트를 열 필요가 없다. kube-master PC 의 터널 설정 파일에 "이 호스트는 이 Gateway IP 로" 가 적혀 있다.
+3. 요청은 클러스터의 **Gateway** 로 들어간다. Gateway API 는 Ingress 의 후속 표준으로, 입구(Gateway)와 경로 규칙(HTTPRoute)을 나눠 관리한다. Cilium 이 이 Gateway 를 구현한다.
+4. HTTPRoute 가 호스트 이름을 보고 해당 Service 로 보낸다.
 
-## Gateway API
+그래서 HTTPRoute 만 만들면 클러스터 안에서만 보이고, 터널 파일에 호스트를 추가해야 밖에서 열린다.
 
-| Gateway | IP | 허용 네임스페이스 | 용도 |
+## 한 일
+
+**Cilium 을 CNI 로.** CNI 는 파드끼리 통신하게 해 주는 네트워크 플러그인이다. Cilium 을 VXLAN 터널 모드로 쓰고, kube-proxy 를 대신해 서비스 부하 분산도 맡겼다. 트래픽 흐름은 Hubble UI(`hubble.ascode.click`)로 본다.
+
+**LoadBalancer IP 를 집 네트워크에서.** 클라우드가 아니라 LoadBalancer 타입 서비스에 IP 를 줄 곳이 없다. Cilium 의 LB-IPAM 으로 공유기 대역의 192.168.123.200-210 을 풀로 잡고, Gateway 두 개에 고정 IP 를 줬다.
+
+**입구를 둘로 나눔.**
+
+| Gateway | IP | 붙을 수 있는 네임스페이스 | 용도 |
 |---|---|---|---|
 | `public-gateway` | .201 | frontend, storage, keycloak | 서비스, 로그인, S3 |
 | `admin-gateway` | .202 | cicd, monitoring, security, storage, kube-system, aiops, mlops, argo | 관리 화면 |
 
-- 둘 다 HTTP 80. TLS 는 Cloudflare 에서 끝난다.
-- 새 네임스페이스의 HTTPRoute 는 Gateway 의 `allowedRoutes`에 그 ns 를 넣어야 붙는다. 안 넣으면 Route 상태가 `NotAllowedByListeners`.
+Gateway 마다 `allowedRoutes` 로 HTTPRoute 를 붙일 수 있는 네임스페이스를 정해 뒀다. 목록에 없는 네임스페이스가 HTTPRoute 를 만들면 연결되지 않는다.
 
-## Cloudflare Tunnel (외부 공개)
+**네트워크 정책은 기본 차단.** 플랫폼 네임스페이스마다 모든 트래픽을 막는 `default-deny` 를 깔고, 필요한 통신만 `<ns>-netpol` 로 열었다. 오퍼레이터 네임스페이스(cnpg-system, cert-manager, kserve, argo 등)에는 아직 차단을 걸지 않았다.
 
-- `*.ascode.click`은 kube-master PC 의 **Cloudflare Tunnel 설정 파일**을 거쳐 외부에 나간다.
-- HTTPRoute 를 만드는 것만으로는 외부에서 안 보인다. 터널 파일에 `hostname → http://<gateway IP>:80`을 직접 추가해야 한다.
+**일반 NetworkPolicy 로 안 되는 것은 CiliumNetworkPolicy 로.** Gateway 로 들어오는 트래픽, API 서버, 노드 자체는 네임스페이스가 아니라서 일반 NetworkPolicy 의 네임스페이스 선택자로 잡히지 않는다. Cilium 은 이런 대상을 "엔티티" 라는 이름으로 지정할 수 있다.
 
-| 호스트 | Gateway | 터널 등록 |
-|---|---|---|
-| argocd, grafana, kibana, vault, minio, hubble | admin .202 | 기존 |
-| sapari, auth, storage | public .201 | 기존 |
-| `n8n.ascode.click` (aiops) | admin .202 | 필요 시 추가 |
-| `workflows.ascode.click` (argo) | admin .202 | 필요 시 추가 |
+| 상황 | 쓴 규칙 |
+|---|---|
+| Gateway 에서 들어오는 요청 허용 | `fromEntities: [ingress]` |
+| 오퍼레이터가 API 서버를 호출 | `toEntities: [kube-apiserver]` |
+| Prometheus 가 kubelet, node-exporter 수집 | `toEntities: [host, remote-node]` |
+| kube-chatops agent 가 Claude API 만 호출 | `toFQDNs: api.anthropic.com` |
 
-## NetworkPolicy 패턴
+마지막 항목은 외부 도메인 하나만 허용하는 규칙이다. Cilium 의 DNS 프록시가 DNS 응답을 보고 그 도메인의 IP 만 열어 준다. 그래서 같은 정책에 kube-dns 로 가는 DNS 규칙도 함께 넣었다.
 
-- 플랫폼 ns: `default-deny` + `<ns>-netpol`. 오퍼레이터 ns(cnpg-system, cert-manager, kserve, argo 등)에는 아직 deny 를 걸지 않았다.
-- Cilium 특수 신원: 아래는 일반 NetworkPolicy 의 namespaceSelector 로 잡히지 않아 **CiliumNetworkPolicy** 로 연다.
-  - Gateway 로 들어오는 트래픽: `fromEntities: [ingress]`
-  - API 서버로 나가는 트래픽: `toEntities: [kube-apiserver]` (오퍼레이터, CNPG 인스턴스 매니저)
-  - 노드(kubelet 10250, node-exporter 9100): `toEntities: [host, remote-node]`
-  - 외부 도메인 하나만 허용: `toFQDNs: [{matchName: api.anthropic.com}]` + 같은 정책에 kube-dns 로 가는 DNS 규칙(`rules.dns`). Cilium DNS 프록시(`enable-l7-proxy: true`)가 응답을 보고 그 IP 만 연다. (kube-chatops agent)
+**테넌트가 플랫폼 서비스를 쓰게 할 때는 플랫폼 쪽에서 연다.** monitoring 네임스페이스는 기본 차단이라, kube-chatops 의 MCP 서버가 Prometheus·Loki 를 조회하거나 agent 가 Tempo 로 트레이스를 보내려면 monitoring 쪽 진입 허용이 필요하다. 테넌트 저장소는 플랫폼 네임스페이스의 정책을 만들 수 없으니 플랫폼 저장소에 `monitoring/tenant-kube-chatops-ingress` 를 추가했다.
 
-## 테넌트 → 플랫폼 서비스 허용
+```mermaid
+flowchart LR
+  subgraph mcp["mcp ns"]
+    M[MCP 서버]
+  end
+  subgraph aiops["aiops ns"]
+    A[agent]
+  end
+  subgraph mon["monitoring ns: default-deny"]
+    P[Prometheus :9090]
+    L[Loki :3100]
+    T[Tempo :4317 / 4318]
+  end
+  M --> P
+  M --> L
+  A --> T
+```
 
-플랫폼 ns 는 `default-deny` 라서 테넌트가 플랫폼 서비스를 쓰려면 **플랫폼 쪽 진입 허용**이 필요하다 (테넌트 저장소는 플랫폼 ns 정책을 만들 수 없음).
+포트를 목적지 파드 기준으로 열었기 때문에 mcp 네임스페이스는 Prometheus 와 Loki 에만, aiops 네임스페이스는 Tempo 에만 닿는다.
 
-| 정책 (homelab) | 대상 파드 | 허용 | 이유 |
-|---|---|---|---|
-| `monitoring/tenant-kube-chatops-ingress` | prometheus, loki, tempo | mcp ns → 9090, 3100 / aiops ns → 4317, 4318 | MCP 서버의 메트릭·로그 조회, agent 의 트레이스 전송 (2026-11-26) |
+## 결과
 
-포트는 목적지 파드 기준이라 mcp ns 는 9090/3100 을 여는 Prometheus, Loki 에만, aiops ns 는 Tempo 에만 닿는다.
+- `public-gateway` 192.168.123.201, `admin-gateway` 192.168.123.202 가 모두 Programmed 상태.
+- argocd, grafana, kibana, vault, minio, hubble 은 admin, sapari, auth, storage 는 public Gateway 를 거쳐 터널로 공개돼 있다.
+- kube-chatops agent 는 외부로 `api.anthropic.com` 에만 나갈 수 있다.
+
+## 겪은 문제
+
+**worker 노드가 NotReady, 파드 통신이 끊김.** 공유기 DHCP 가 worker 노드 IP 를 .106 에서 .100 으로 바꿨는데, Cilium 은 옛 IP 로 가는 경로를 계속 쓰고 있었다. worker 의 Cilium 파드를 재시작해 복구하고, 두 노드 IP 를 공유기에서 고정 할당했다.
+
+**argo 의 HTTPRoute 가 `NotAllowedByListeners`.** Argo Workflows UI 용 HTTPRoute 를 만들었는데 Gateway 에 붙지 않았다. admin-gateway 의 `allowedRoutes` 에 argo 네임스페이스를 넣지 않았기 때문이다. 추가해서 해결했다.
+
+**설정 파일과 실제 Cilium 이 다르다 (미해결).** 클러스터의 Cilium 은 VXLAN 터널 모드로 돌고 있는데 `bootstrap/cilium-values.yaml` 에는 `native` 로 적혀 있다. 지금 이 파일로 `helm upgrade` 하면 라우팅 모드가 바뀐다. 다음 업그레이드 전에 맞춰야 한다.
+
+## 기술 선택
+
+- **포트 포워딩 대신 Cloudflare Tunnel.** 공인 IP 나 포트 개방 없이 HTTPS 공개가 된다. 대신 새 호스트를 열 때마다 터널 파일에 직접 추가해야 한다.
+- **Ingress 대신 Gateway API.** 입구 설정(플랫폼)과 경로 설정(테넌트)이 리소스 단위로 나뉘어, 테넌트는 HTTPRoute 만 만들고 Gateway 는 플랫폼이 관리할 수 있다.

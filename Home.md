@@ -1,33 +1,79 @@
-# homelab 위키
+# homelab: 집에서 운영하는 쿠버네티스 플랫폼
 
-홈랩 쿠버네티스 플랫폼에서 **무엇을, 어떻게, 왜** 구성했는지 기록한다.
-매니페스트 자체는 저장소에 있고, 여기에는 설계 이유와 운영 방법, 겪은 문제를 남긴다.
+> 미니 PC 2대로 만든 kubeadm 쿠버네티스 클러스터. 앱을 올리면 배포, 비밀 값, 스토리지, 네트워크, 모니터링이 갖춰진 상태로 돌아가도록 플랫폼을 직접 구성했다.
+> Kubernetes v1.35 · Cilium v1.19.4 · Argo CD v3.4.3 · 저장소 `homelab` (`apps/`, `components/`, `bootstrap/`)
 
-## 클러스터 한눈에
+## 이 플랫폼이 하는 일
 
-| 항목 | 값 |
+집에 있는 PC 두 대(`kube-master`, `kube-worker`)에 kubeadm 으로 쿠버네티스를 설치하고, 그 위에 "앱 팀이 쓰는 회사 플랫폼" 에 가까운 것을 만들었다.
+앱 저장소는 매니페스트만 Git 에 올리면 되고, 나머지는 플랫폼이 맡는다.
+
+- **배포는 Git 으로만.** Argo CD 가 Git 을 읽어 클러스터를 맞춘다(GitOps). 사람이 `main` 에 올리면 CI 검사를 통과한 커밋만 `release` 브랜치로 승격되고, Argo CD 는 `release` 만 본다.
+- **비밀 값은 Git 밖에.** 비밀번호와 API 키는 Vault 에 두고, External Secrets Operator(ESO)가 쿠버네티스 Secret 으로 옮겨 준다.
+- **외부 공개는 터널로.** 공유기 포트를 열지 않고, Cloudflare Tunnel → Cilium Gateway → 서비스 경로로 `*.ascode.click` 을 연다.
+- **데이터는 Longhorn 볼륨에.** 두 노드 디스크를 묶어 복제되는 볼륨을 만든다.
+- **관측.** Prometheus, Grafana, Loki, Tempo, Alloy 로 메트릭·로그·트레이스를 모은다.
+- **오퍼레이터.** PostgreSQL(CloudNativePG), MinIO, Kafka(Strimzi), Elasticsearch(ECK), cert-manager, KServe, Argo Workflows 를 오퍼레이터로 운영한다.
+
+## 구조
+
+```mermaid
+flowchart TB
+  U([사용자 브라우저]) -->|https *.ascode.click| CF[Cloudflare Tunnel]
+  DEV([나]) -->|push main| GH[GitHub homelab]
+  GH -->|CI 통과 후 승격| REL[release 브랜치]
+
+  subgraph cluster["kubeadm 클러스터: kube-master + kube-worker"]
+    GW[Cilium Gateway<br/>public / admin]
+    ARGO[Argo CD]
+    subgraph platform["플랫폼"]
+      VAULT[Vault + ESO]
+      LH[Longhorn 스토리지]
+      OBS[Prometheus · Grafana<br/>Loki · Tempo]
+      OPS[오퍼레이터<br/>CNPG · MinIO · cert-manager<br/>KServe · Argo Workflows]
+    end
+    subgraph tenants["테넌트"]
+      SAP[sapari<br/>frontend · backend]
+      KC[kube-chatops<br/>aiops · mcp · demo · mlops]
+    end
+  end
+
+  CF --> GW
+  GW --> tenants
+  GW --> OBS
+  REL --> ARGO
+  ARGO --> platform
+  ARGO --> tenants
+  VAULT -.->|Secret| tenants
+  LH -.->|볼륨| tenants
+```
+
+| 항목 | 내용 |
 |---|---|
-| 노드 | `kube-master` 192.168.123.105, `kube-worker` 192.168.123.100 (kubeadm, Kubernetes v1.35.2) |
-| 노드 네트워크 | 둘 다 **WiFi만** 사용 (`wlp1s0`). 유선(`eno1`)은 꺼져 있음 → [스토리지 Longhorn](스토리지-Longhorn) 참고 |
-| CNI | Cilium v1.19.4, VXLAN 터널 모드, kube-proxy 대체 |
-| 배포 | Argo CD v3.4.3 (ns `cicd`), 이 저장소의 `release` 브랜치를 읽음 |
-| 외부 진입 | Cilium Gateway → Cloudflare Tunnel → `*.ascode.click` |
+| 노드 | `kube-master` 192.168.123.105, `kube-worker` 192.168.123.100. 둘 다 WiFi 로만 연결돼 있다 |
+| 네트워크 | Cilium (VXLAN 터널 모드, kube-proxy 대체), Gateway API, LoadBalancer IP 풀 192.168.123.200-210 |
+| 배포 | Argo CD 가 App 49개를 관리 (2026-11-26 기준 모두 Synced, Healthy) |
 
-## 문서
+## 올라가 있는 서비스 (테넌트)
 
-| 문서 | 내용 |
-|---|---|
-| [GitOps 배포 흐름](GitOps-배포-흐름) | Argo CD app-of-apps, AppProject, CI 승격, 동기화 옵션 |
-| [테넌트 구조](테넌트-구조) | 플랫폼과 애플리케이션 저장소 분리, sapari, kube-chatops |
-| [비밀 값 Vault와 ESO](비밀-값-Vault-ESO) | Vault, External Secrets, 테넌트 격리 |
-| [네트워크](네트워크-Cilium-Gateway) | Cilium, Gateway API, LB-IPAM, NetworkPolicy, Cloudflare Tunnel |
-| [스토리지 Longhorn](스토리지-Longhorn) | StorageClass, WiFi 복제 문제와 임시 조치 |
-| [cert-manager](cert-manager) | 인증서 발급 (KServe 웹훅) |
-| [KServe](KServe) | 모델 서빙 (Standard 모드) |
-| [Argo Workflows](Argo-Workflows) | 학습 파이프라인 실행 |
-| [운영 기록](운영-기록) | 장애와 원인, 해결 |
+플랫폼 저장소와 앱 저장소를 나눴다. 앱 쪽을 **테넌트**라고 부르고, 테넌트는 정해진 네임스페이스 안에서만 배포할 수 있다.
 
-## 관련 저장소
+- **sapari**: 원래 이 클러스터에서 돌던 애플리케이션. GitLab `sagopanda/sapari-helm-manifest` 저장소에서 `frontend`, `backend` 네임스페이스로 배포된다.
+- **kube-chatops**: Slack 으로 장애를 물어보면 AI 가 메트릭·로그를 조사해 답하는 AIOps 프로젝트. GitHub `UHeeJoon/kube-chatops-deploy` 저장소에서 `aiops`, `mcp`, `demo`, `mlops` 네임스페이스로 배포된다.
 
-- [kube-chatops](https://github.com/UHeeJoon/kube-chatops) (소스), [kube-chatops-deploy](https://github.com/UHeeJoon/kube-chatops-deploy) (배포 매니페스트)
-- GitLab `sagopanda/sapari-helm-manifest` (sapari 앱)
+## 읽는 순서
+
+1. [GitOps 배포 흐름](GitOps-배포-흐름): Git 에 올린 변경이 어떻게 검사를 거쳐 클러스터에 반영되는지.
+2. [테넌트 구조](테넌트-구조): 앱 저장소가 플랫폼을 건드리지 못하게 막는 장치들.
+3. [비밀 값 Vault와 ESO](비밀-값-Vault-ESO): 비밀 값을 Git 에 두지 않고 앱에 전달하는 방법과 테넌트 간 격리.
+4. [네트워크](네트워크-Cilium-Gateway): 외부 요청이 들어오는 길, 기본 차단 네트워크 정책.
+5. [스토리지 Longhorn](스토리지-Longhorn): 복제 볼륨, 그리고 WiFi 때문에 볼륨이 연쇄로 떨어진 사건.
+6. [cert-manager](cert-manager): KServe 웹훅에 필요한 인증서 자동 발급.
+7. [KServe](KServe): 머신러닝 모델을 표준 API 로 서빙하는 기반.
+8. [Argo Workflows](Argo-Workflows): 모델 학습 파이프라인을 파드 단계로 돌리는 기반.
+9. [운영 기록](운영-기록): 실제로 겪은 장애와 원인, 해결.
+
+## 관련 위키
+
+- [kube-chatops 위키](https://github.com/UHeeJoon/kube-chatops/wiki): 이 플랫폼 위에서 돌아가는 AIOps 에이전트, MCP 서버, 모델 쪽 이야기.
+- [kube-chatops-deploy 위키](https://github.com/UHeeJoon/kube-chatops-deploy/wiki): 테넌트 저장소에서 앱을 배포하는 방법.

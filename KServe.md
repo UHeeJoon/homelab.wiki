@@ -1,30 +1,40 @@
 # KServe
 
-## 구성
+> 학습한 머신러닝 모델을 표준 추론 API 로 띄워 주는 도구. kube-chatops 의 이상 탐지 모델을 서빙하기 위해 설치했다.
+> KServe v0.21.0 (ns `kserve`) · `apps/operators/kserve-crd.yaml`, `apps/operators/kserve.yaml` · 2026-11-25 설치
 
-- KServe **v0.21.0**, ns `kserve` (2026-11-25 설치). OCI Helm 차트 두 개:
-  - `kserve-crd` (`apps/operators/kserve-crd.yaml`): CRD 만. `prune: false`.
-  - `kserve-resources` (`apps/operators/kserve.yaml`): 컨트롤러, 웹훅, 설정 ConfigMap `inferenceservice-config`.
-- 컨트롤러 Pod 1개 (`kserve-controller-manager`, manager + kube-rbac-proxy).
+## 풀려는 문제
 
-## 용도
+kube-chatops 프로젝트에는 메트릭에서 이상을 찾는 모델이 들어갈 예정이다(Day 4). 모델을 서빙하려면 보통 Flask 나 FastAPI 로 서버를 직접 만들고, 모델 파일 다운로드, 헬스체크, API 형식을 다 손으로 구현해야 한다.
+또 모델을 새 버전으로 바꾼 기록이 Git 에 남았으면 했다.
 
-- kube-chatops 의 이상 탐지 모델(Day 4)을 **표준 추론 API**로 서빙하기 위해서. 모델 버전 교체를 `InferenceService`의 `storageUri` 변경 하나로 할 수 있고, 이 변경이 Git(kube-chatops-deploy)에 남는다.
-- 직접 Flask/FastAPI 서버를 만드는 것보다: 모델 다운로드(storage-initializer), 헬스체크, 표준 프로토콜(v1/v2), 런타임 교체를 KServe 가 맡는다.
+KServe 는 이 부분을 맡아 준다. `InferenceService` 리소스 하나에 "이 모델 파일을 이 형식으로 띄워라" 라고 쓰면, 모델 다운로드, 헬스체크, 표준 추론 프로토콜(v1/v2)을 KServe 가 처리한다. 모델 교체는 `storageUri` 한 줄 변경이고, 그 변경이 테넌트 저장소에 커밋으로 남는다.
 
-## 주요 설정
+## 동작 방식
 
-| 값 | 설정 | 이유 |
-|---|---|---|
-| `deploymentMode: Standard` | 예전 이름 RawDeployment | **Knative, Istio 없이** InferenceService → 일반 Deployment + Service (+HPA). 기본값 Serverless 는 Knative/Istio 가 필요해 2노드 홈랩에 과하다. 대신 scale-to-zero, 카나리 트래픽 분할은 없다 |
-| `gateway.disableIngressCreation: true` | Ingress/HTTPRoute 를 만들지 않음 | 모델은 클러스터 안에서만 호출한다 (mcp-anomaly → 모델) |
-| CRD 를 별도 App 으로 | `kserve-crd` | CRD 가 먼저 설치되고, 컨트롤러 App 을 지워도 CRD(와 모든 InferenceService)가 남게 |
-| `SkipDryRunOnMissingResource`, `retry` | 컨트롤러 App | cert-manager CRD 가 아직 없을 때 첫 동기화가 실패해도 재시도로 수렴 |
-| 의존성 | [cert-manager](cert-manager) | 웹훅 인증서 |
+```mermaid
+flowchart LR
+  subgraph platform["플랫폼: homelab"]
+    CM[cert-manager] -->|웹훅 인증서| KC[KServe 컨트롤러]
+    CRD[kserve-crd App<br/>CRD 만]
+  end
+  subgraph mlops["테넌트: mlops ns"]
+    IS[InferenceService<br/>anomaly]
+    D[Deployment + Service<br/>anomaly-predictor]
+  end
+  MINIO[(MinIO<br/>모델 파일)]
+  MCP[mcp-anomaly]
+  CRD -.->|먼저 설치| KC
+  IS -->|감시| KC
+  KC -->|생성| D
+  MINIO -->|storage-initializer 가 다운로드| D
+  MCP -->|"/v1/models/anomaly:predict"| D
+```
 
-## 사용 방법 (Day 4 예정)
-
-테넌트 저장소(kube-chatops-deploy `mlops/`)에 `InferenceService`를 둔다.
+1. 테넌트 저장소(kube-chatops-deploy `mlops/`)에 `InferenceService` 를 둔다.
+2. KServe 컨트롤러가 이를 보고 일반 Deployment 와 Service `<이름>-predictor` 를 만든다.
+3. 파드가 뜰 때 storage-initializer 가 MinIO 에서 모델 파일을 내려받는다.
+4. 클러스터 안의 MCP 서버가 `http://anomaly-predictor.mlops.svc.cluster.local/v1/models/anomaly:predict` 로 호출한다.
 
 ```yaml
 apiVersion: serving.kserve.io/v1beta1
@@ -37,6 +47,29 @@ spec:
       storageUri: s3://mlflow-artifacts/<run>/model   # MinIO
 ```
 
-- Standard 모드에서 만들어지는 것: Deployment/Service `<이름>-predictor`.
-- 호출: `http://anomaly-predictor.mlops.svc.cluster.local/v1/models/anomaly:predict`
-- 아직 할 일: `ServingRuntime`(기본 런타임은 차트가 설치하지 않았다), MinIO 자격(ServiceAccount + S3 Secret), `mlops` 네트워크 정책(storage-initializer → MinIO, mcp → predictor).
+## 한 일
+
+**Standard 모드로 설치.** KServe 의 기본값은 Serverless 모드인데, 이 모드는 Knative 와 Istio 가 함께 있어야 한다. 2노드 홈랩에 둘을 더 올리기는 과해서 `deploymentMode: Standard`(예전 이름 RawDeployment)를 골랐다. InferenceService 가 평범한 Deployment + Service(+HPA)로 바뀌는 모드다. 대신 요청이 없을 때 0개로 줄이는 기능과 카나리 트래픽 분할은 쓸 수 없다.
+
+**외부 노출은 하지 않음.** `gateway.disableIngressCreation: true` 로 KServe 가 Ingress 나 HTTPRoute 를 만들지 않게 했다. 모델은 클러스터 안의 MCP 서버만 호출한다.
+
+**CRD 를 별도 App 으로.** 차트를 `kserve-crd`(CRD 만)와 `kserve-resources`(컨트롤러, 웹훅, 설정)로 나눠 App 두 개로 설치했다. CRD 가 먼저 깔리고, 컨트롤러 App 을 지워도 CRD 와 InferenceService 들이 남는다. CRD App 은 `prune: false` 로 Argo CD 가 지우지 않게 했다.
+
+**설치 순서 문제를 재시도로 해결.** KServe 차트는 cert-manager 의 Certificate 리소스를 포함한다. cert-manager CRD 가 아직 없으면 첫 동기화가 실패하므로, `SkipDryRunOnMissingResource` 와 재시도(`retry`)를 걸어 cert-manager 가 준비되면 자연히 맞춰지게 했다.
+
+**OCI 차트 등록.** KServe 차트는 `ghcr.io/kserve/charts` OCI 저장소에 있어서 Argo CD 에 OCI Helm 저장소로 따로 등록했다. [GitOps 배포 흐름](GitOps-배포-흐름) 참고.
+
+## 결과
+
+- `kserve-controller-manager` 파드 1개(manager + kube-rbac-proxy)가 Running.
+- 웹훅 인증서 `serving-cert` 가 READY. [cert-manager](cert-manager) 참고.
+- 실제 모델 배포는 Day 4 예정이다. 남은 일: `ServingRuntime` 등록(차트가 기본 런타임을 설치하지 않았다), MinIO 접근 자격(ServiceAccount + S3 Secret), `mlops` 네트워크 정책(storage-initializer → MinIO, MCP → predictor).
+
+## 겪은 문제
+
+**Argo CD 컨트롤러 OOM.** KServe 를 설치하며 CRD 가 늘자 Argo CD 컨트롤러가 메모리 부족으로 반복해서 죽었다. KServe 자체 문제는 아니지만 계기가 됐다. [운영 기록](운영-기록) 참고.
+
+## 기술 선택
+
+- **직접 만든 Flask/FastAPI 서버 대신 KServe.** 모델 다운로드, 헬스체크, 표준 프로토콜, 런타임 교체를 직접 구현하지 않아도 된다.
+- **Serverless 모드 대신 Standard 모드.** Knative, Istio 없이 돌릴 수 있다. scale-to-zero 와 카나리 분할을 포기했다.
