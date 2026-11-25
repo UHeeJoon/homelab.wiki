@@ -50,6 +50,8 @@ main 에 push → GitHub Actions
 
 ## 운영 팁
 
+- **동기화가 끝나지 않으면 먼저 `argocd-application-controller` 재시작 횟수와 `lastState`(OOMKilled)를 본다.** 컨트롤러는 클러스터의 모든 리소스를 캐시하므로 CRD/리소스가 늘면 메모리가 는다 (현재 limit 4Gi, 평소 약 2Gi). Argo CD 자체는 `bootstrap/argocd-values.yaml`로 `helm upgrade` 한다 (GitOps 대상 아님).
+
 - 새 커밋을 빨리 반영하려면 `argocd.argoproj.io/refresh=normal` 주석. **`hard`는 남용 금지**: 레포 서버가 git fetch 를 반복하다 repo lock 오류를 낸 적이 있다.
 - 저장소를 옮긴 뒤에는 모든 App 의 마지막 동기화 소스가 새 저장소인지 확인한다 ([운영 기록](운영-기록) `not our ref`).
 - root 동기화는 App 40여 개를 하나씩 apply 해서 수 분~십수 분 걸릴 수 있다 (WiFi 위 API 서버 지연).
