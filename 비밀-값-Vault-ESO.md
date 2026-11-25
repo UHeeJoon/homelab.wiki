@@ -6,6 +6,21 @@
 - **External Secrets Operator** (chart 2.5.0): Vault 값을 읽어 쿠버네티스 Secret 으로 만든다.
 - Git 에는 `ExternalSecret`(어느 경로의 어느 키를 읽을지)만 있고 값은 없다. 두 CI 가 gitleaks 로 검사한다.
 
+```mermaid
+flowchart LR
+  H([사람]) -->|vault kv put| V[(Vault<br/>secret/)]
+  subgraph platform["플랫폼 ns"]
+    CSS[ClusterSecretStore<br/>vault-backend] 
+  end
+  subgraph tenant["테넌트 ns (aiops, mcp, demo, mlops)"]
+    SS[SecretStore vault<br/>SA eso-vault] --> ES[ExternalSecret] --> SEC[Secret] --> POD[Pod env]
+  end
+  V -->|role eso, 전체| CSS
+  V -->|role kube-chatops<br/>kube-chatops/* 읽기만| SS
+```
+
+Git 에는 화살표 오른쪽(ExternalSecret)만 있다. 값은 Vault 와 클러스터 Secret 에만 있다.
+
 ## 저장소(Store) 구조와 이유
 
 | Store | 종류 | 쓸 수 있는 곳 | 읽을 수 있는 Vault 경로 |
@@ -26,7 +41,10 @@ role   kube-chatops:  bound_service_account_names=eso-vault
                       policies=kube-chatops
 ```
 
-현재 들어 있는 경로: `secret/kube-chatops/slack` (bot_token, app_token), `secret/kube-chatops/anthropic` (api_key), `secret/kube-chatops/n8n` (encryption_key).
+현재 들어 있는 경로: `secret/kube-chatops/slack` (bot_token, app_token), `secret/kube-chatops/anthropic` (api_key), `secret/kube-chatops/n8n` (encryption_key), `secret/kube-chatops/mcp` (prometheus, loki, k8s), `secret/kube-chatops/agent` (api_token).
+
+값을 손으로 만들 때 Vault 파드에는 `openssl` 이 없다. `head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n'` 를 쓴다.
+ESO 가 바로 다시 읽게 하려면 ExternalSecret 에 `force-sync=<시각>` 어노테이션을 단다 (기본 갱신 주기를 기다리지 않음).
 
 ## Vault 밖에서 만드는 비밀 값
 

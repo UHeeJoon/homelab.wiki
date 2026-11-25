@@ -6,6 +6,20 @@
 - kube-proxy 대체, Hubble UI (`hubble.ascode.click`).
 - LB-IPAM: LoadBalancer IP 풀 192.168.123.200-210.
 
+## 외부에서 들어오는 길
+
+```mermaid
+flowchart LR
+  B([브라우저]) -->|https *.ascode.click| CF[Cloudflare]
+  CF -->|Tunnel| T[kube-master PC<br/>cloudflared 설정 파일]
+  T -->|http :80| PG[public-gateway .201]
+  T -->|http :80| AG[admin-gateway .202]
+  PG --> R1[HTTPRoute → Service]
+  AG --> R2[HTTPRoute → Service]
+```
+
+HTTPRoute 만 만들면 클러스터 안에서만 보인다. 터널 파일에 호스트를 넣어야 밖에서 열린다.
+
 ## Gateway API
 
 | Gateway | IP | 허용 네임스페이스 | 용도 |

@@ -8,11 +8,19 @@
 
 ## 어떻게
 
+```mermaid
+flowchart LR
+  D([사람]) -->|push| M[main]
+  M --> G[gitleaks]
+  G --> Y[YAML 검사]
+  Y --> P[promote<br/>deploy key]
+  P -->|fast-forward| R[release]
+  R --> A[Argo CD<br/>자동 동기화]
+  A --> K[(클러스터)]
+  D -.-x|Ruleset 으로 금지| R
 ```
-main 에 push → GitHub Actions
-  secret-scan (gitleaks) → validate (YAML) → promote (main 을 release 로 fast-forward)
-→ Argo CD 가 release 변경을 감지 → 자동 동기화
-```
+
+테넌트 저장소(kube-chatops-deploy)도 같은 모양이다. 거기서는 YAML 검사 대신 폴더 규칙 검사와 cosign 서명 검증이 들어간다.
 
 | 장치 | 설정 | 이유 |
 |---|---|---|
