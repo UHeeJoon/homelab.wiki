@@ -46,7 +46,7 @@ kubectl -n argo create token argo-workflows-server --duration=8h   # 앞에 "Bea
 ## 결과
 
 - `argo-workflows-workflow-controller`, `argo-workflows-server` 파드가 Running.
-- 남은 일(Day 4): 결과물을 저장할 MinIO 버킷과 `artifactRepository` 설정, `mlops` 네트워크 정책(워크플로 파드 → API 서버, MinIO, Prometheus).
+- 11-26 첫 워크플로 `anomaly-train` 이 4단계를 2분에 통과했다. 단계 사이 결과물은 Argo artifactRepository 대신 코드가 MinIO `mlops` 버킷에 직접 쓰고 경로만 출력 파라미터로 넘긴다. 플랫폼은 버킷·전용 사용자를 만드는 Job(`minio-provision`)과 `mlops` → MinIO, Prometheus 네트워크 허용을 맡는다.
 - 외부에서 UI 를 보려면 Cloudflare Tunnel 에 `workflows.ascode.click → 192.168.123.202:80` 을 추가해야 한다.
 
 ## 겪은 문제

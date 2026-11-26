@@ -63,7 +63,7 @@ spec:
 
 - `kserve-controller-manager` 파드 1개(manager + kube-rbac-proxy)가 Running.
 - 웹훅 인증서 `serving-cert` 가 READY. [cert-manager](cert-manager) 참고.
-- 실제 모델 배포는 Day 4 예정이다. 남은 일: `ServingRuntime` 등록(차트가 기본 런타임을 설치하지 않았다), MinIO 접근 자격(ServiceAccount + S3 Secret), `mlops` 네트워크 정책(storage-initializer → MinIO, MCP → predictor).
+- 11-26 첫 모델 `demo-anomaly` 를 서빙 중이다. 기본 런타임 대신 kube-chatops CI 가 빌드·서명한 예측 서버 이미지를 쓰고, storage-initializer 는 ServiceAccount 에 붙인 S3 Secret 으로 MinIO 전용 사용자(버킷 `mlops` 만 접근)로 모델을 받는다. 자세한 내용은 [kube-chatops 위키: 이상 탐지 모델](https://github.com/UHeeJoon/kube-chatops/wiki/이상-탐지-모델).
 
 ## 겪은 문제
 
