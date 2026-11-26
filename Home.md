@@ -13,7 +13,7 @@
 - **외부 공개는 터널로.** 공유기 포트를 열지 않고, Cloudflare Tunnel → Cilium Gateway → 서비스 경로로 `*.ascode.click` 을 연다.
 - **데이터는 Longhorn 볼륨에.** 두 노드 디스크를 묶어 복제되는 볼륨을 만든다.
 - **관측.** Prometheus, Grafana, Loki, Tempo, Alloy 로 메트릭·로그·트레이스를 모은다.
-- **오퍼레이터.** PostgreSQL(CloudNativePG), MinIO, Kafka(Strimzi), Elasticsearch(ECK), cert-manager, KServe, Argo Workflows 를 오퍼레이터로 운영한다.
+- **오퍼레이터.** PostgreSQL(CloudNativePG), MinIO, Kafka(Strimzi), Elasticsearch(ECK), cert-manager, KServe, Argo Workflows, Tetragon 을 오퍼레이터로 운영한다.
 
 ## 구조
 
@@ -71,7 +71,8 @@ flowchart TB
 6. [cert-manager](cert-manager): KServe 웹훅에 필요한 인증서 자동 발급.
 7. [KServe](KServe): 머신러닝 모델을 표준 API 로 서빙하는 기반.
 8. [Argo Workflows](Argo-Workflows): 모델 학습 파이프라인을 파드 단계로 돌리는 기반.
-9. [운영 기록](운영-기록): 실제로 겪은 장애와 원인, 해결.
+9. [Tetragon](Tetragon): 커널에서 프로세스 실행을 보고 막는 런타임 보안 기반.
+10. [운영 기록](운영-기록): 실제로 겪은 장애와 원인, 해결.
 
 ## 관련 위키
 
