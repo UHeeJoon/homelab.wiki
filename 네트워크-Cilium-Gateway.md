@@ -29,7 +29,7 @@ flowchart LR
 
 ## 한 일
 
-**Cilium 을 CNI 로.** CNI 는 파드끼리 통신하게 해 주는 네트워크 플러그인이다. Cilium 을 VXLAN 터널 모드로 쓰고, kube-proxy 를 대신해 서비스 부하 분산도 맡겼다. 트래픽 흐름은 Hubble UI(`hubble.ascode.click`)로 본다.
+**Cilium 을 CNI 로.** CNI 는 파드끼리 통신하게 해 주는 네트워크 플러그인이다. Cilium 을 VXLAN 터널 모드로 쓰고, kube-proxy 를 대신해 서비스 부하 분산도 맡겼다. 트래픽 흐름은 Hubble UI(`hubble.ascode.click`)로 본다. 11-27 부터 Hubble 이 흐름 지표(정책 차단, 외부 목적지, 포트, TCP, DNS, HTTP)를 네임스페이스·워크로드 라벨로 Prometheus 에 낸다(cilium-agent 9965, 약 1,600 시계열). 테넌트는 `source_namespace` 로 자기 흐름만 골라 알림을 만든다.
 
 **LoadBalancer IP 를 집 네트워크에서.** 클라우드가 아니라 LoadBalancer 타입 서비스에 IP 를 줄 곳이 없다. Cilium 의 LB-IPAM 으로 공유기 대역의 192.168.123.200-210 을 풀로 잡고, Gateway 두 개에 고정 IP 를 줬다.
 
@@ -89,7 +89,9 @@ flowchart LR
 
 **argo 의 HTTPRoute 가 `NotAllowedByListeners`.** Argo Workflows UI 용 HTTPRoute 를 만들었는데 Gateway 에 붙지 않았다. admin-gateway 의 `allowedRoutes` 에 argo 네임스페이스를 넣지 않았기 때문이다. 추가해서 해결했다.
 
-**설정 파일과 실제 Cilium 이 다르다 (미해결).** 클러스터의 Cilium 은 VXLAN 터널 모드로 돌고 있는데 `bootstrap/cilium-values.yaml` 에는 `native` 로 적혀 있다. 지금 이 파일로 `helm upgrade` 하면 라우팅 모드가 바뀐다. 다음 업그레이드 전에 맞춰야 한다.
+**설정 파일과 실제 Cilium 이 달랐다 (11-27 해결).** 클러스터의 Cilium 은 VXLAN 터널(MTU 1350)로 돌고 있는데 `bootstrap/cilium-values.yaml` 에는 `native` 로 적혀 있었다. 이 파일로 `helm upgrade` 하면 라우팅 모드가 바뀐다. 파일을 실제에 맞추고(`routingMode: tunnel`, `MTU: 1350`, `bpf.masquerade`), `helm upgrade --dry-run=server` 의 렌더링을 현재 매니페스트와 비교해 지워지는 줄이 0 인 것을 확인한 뒤 Hubble 흐름 지표와 함께 올렸다(revision 13).
+
+노드 2대가 직결선으로 같은 L2 라서 원래는 native routing 이 맞다(캡슐화 없음, MTU 1500). 전환은 노드 간 파드 통신이 1~2분 끊겨 런북(langGraph `docs/cilium-native-routing-runbook.md`)으로 점검 시간에 한다.
 
 ## 기술 선택
 
