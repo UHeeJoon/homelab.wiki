@@ -30,7 +30,7 @@ flowchart LR
 3. 둘 다 통과하면 `promote` 작업이 `main` 을 `release` 로 fast-forward 한다. 강제 push 가 아니라서, `release` 가 `main` 의 조상이 아니면 실패한다. 의도한 동작이다.
 4. Argo CD 는 `release` 만 읽고 클러스터를 맞춘다.
 
-테넌트 저장소(kube-chatops-deploy)도 같은 모양이다. 거기서는 YAML 검사 대신 폴더 규칙 검사와 cosign 이미지 서명 검증이 들어간다.
+테넌트 저장소(kube-chatops-deploy)도 같은 모양이다. 거기서는 YAML 검사 대신 폴더 규칙 검사와 cosign 이미지 서명 검증이 들어간다. kubescope 저장소만 예외로, 아직 `release` 브랜치가 없어 Argo CD 가 `main` 을 바로 읽는다.
 
 Argo CD 가 읽는 구조는 **app-of-apps** 다. `root` 라는 Application 하나가 `apps/` 아래 파일을 읽어 나머지 Application 을 만든다.
 
@@ -45,6 +45,7 @@ flowchart TB
   AP --> TA[tenant-apps<br/>ApplicationSet]
   TA --> T1[sapari App 들]
   TA --> T2[kube-chatops App 들]
+  TA --> T3[kubescope App]
 ```
 
 ## 한 일
@@ -53,7 +54,7 @@ flowchart TB
 
 **Argo CD 자신은 GitOps 밖에.** `bootstrap/` 에는 Argo CD 설정 값과 Cilium 설정 값이 있다. 이 둘은 Argo CD 가 관리하지 않고 `helm upgrade` 로 직접 설치한다. Argo CD 가 자기 자신이나 네트워크를 잘못 바꾸면 복구할 길이 없어지기 때문이다.
 
-**AppProject 로 분류.** AppProject 는 Argo CD 에서 "이 App 들은 어느 저장소를 읽고 어느 네임스페이스에 배포할 수 있다" 를 정하는 묶음이다. `platform`, `operators`, `secrets`, `data`, `observability`, `networking` 과 테넌트용 `sapari`, `kube-chatops` 로 나눴다. 각 Project 의 소스 저장소에는 실제로 쓰는 저장소만 넣었다. 그래서 새 Helm 저장소를 쓰려면 먼저 Project 에 추가해야 한다.
+**AppProject 로 분류.** AppProject 는 Argo CD 에서 "이 App 들은 어느 저장소를 읽고 어느 네임스페이스에 배포할 수 있다" 를 정하는 묶음이다. `platform`, `operators`, `secrets`, `data`, `observability`, `networking` 과 테넌트용 `sapari`, `kube-chatops`, `kubescope` 로 나눴다. 각 Project 의 소스 저장소에는 실제로 쓰는 저장소만 넣었다. 그래서 새 Helm 저장소를 쓰려면 먼저 Project 에 추가해야 한다.
 
 **모든 App 에 같은 동기화 규칙.**
 
@@ -69,7 +70,7 @@ flowchart TB
 
 ## 결과
 
-- 2026-11-26 기준 Argo CD 가 관리하는 App 49개가 모두 `Synced`, `Healthy`.
+- 2026-12-04 기준 Argo CD 가 관리하는 App 68개가 모두 `Synced`, `Healthy` (11-26 에는 49개였다).
 - 클러스터 변경은 모두 `homelab` 저장소 커밋으로 남는다. 예를 들어 Argo CD 컨트롤러 메모리를 늘린 일, 네트워크 정책을 연 일이 각각 커밋 하나다.
 
 ## 겪은 문제

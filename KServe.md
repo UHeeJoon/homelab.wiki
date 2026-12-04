@@ -5,7 +5,7 @@
 
 ## 풀려는 문제
 
-kube-chatops 프로젝트에는 메트릭에서 이상을 찾는 모델이 들어갈 예정이다(Day 4). 모델을 서빙하려면 보통 Flask 나 FastAPI 로 서버를 직접 만들고, 모델 파일 다운로드, 헬스체크, API 형식을 다 손으로 구현해야 한다.
+kube-chatops 프로젝트에는 메트릭에서 이상을 찾는 모델이 있다(설치 당시에는 예정이었고 11-26 에 첫 모델을 올렸다). 모델을 서빙하려면 보통 Flask 나 FastAPI 로 서버를 직접 만들고, 모델 파일 다운로드, 헬스체크, API 형식을 다 손으로 구현해야 한다.
 또 모델을 새 버전으로 바꾼 기록이 Git 에 남았으면 했다.
 
 KServe 는 이 부분을 맡아 준다. `InferenceService` 리소스 하나에 "이 모델 파일을 이 형식으로 띄워라" 라고 쓰면, 모델 다운로드, 헬스체크, 표준 추론 프로토콜(v1/v2)을 KServe 가 처리한다. 모델 교체는 `storageUri` 한 줄 변경이고, 그 변경이 테넌트 저장소에 커밋으로 남는다.
@@ -56,6 +56,8 @@ spec:
 **CRD 를 별도 App 으로.** 차트를 `kserve-crd`(CRD 만)와 `kserve-resources`(컨트롤러, 웹훅, 설정)로 나눠 App 두 개로 설치했다. CRD 가 먼저 깔리고, 컨트롤러 App 을 지워도 CRD 와 InferenceService 들이 남는다. CRD App 은 `prune: false` 로 Argo CD 가 지우지 않게 했다.
 
 **설치 순서 문제를 재시도로 해결.** KServe 차트는 cert-manager 의 Certificate 리소스를 포함한다. cert-manager CRD 가 아직 없으면 첫 동기화가 실패하므로, `SkipDryRunOnMissingResource` 와 재시도(`retry`)를 걸어 cert-manager 가 준비되면 자연히 맞춰지게 했다.
+
+**storage-initializer 이미지 고정 (12-03).** 모델을 내려받는 init 컨테이너(storage-initializer)는 KServe 가 `mlops` 의 파드에 끼워 넣는다. `mlops` 는 [Kyverno](Kyverno) 가 digest 고정을 강제하므로 차트 값에서 이 이미지를 digest 로 적었다. 차트를 올릴 때 같이 바꿔야 한다.
 
 **OCI 차트 등록.** KServe 차트는 `ghcr.io/kserve/charts` OCI 저장소에 있어서 Argo CD 에 OCI Helm 저장소로 따로 등록했다. [GitOps 배포 흐름](GitOps-배포-흐름) 참고.
 

@@ -1,7 +1,7 @@
 # 스토리지: Longhorn
 
-> 두 노드의 디스크를 묶어 노드가 하나 죽어도 데이터가 남는 볼륨을 만든다. WiFi 위에서 복제가 무너진 사건이 이 클러스터에서 가장 큰 장애였다.
-> Longhorn 1.11.2 · `apps/operators/longhorn.yaml`, `apps/platform/storage-classes.yaml`
+> 두 노드의 디스크를 묶어 노드가 하나 죽어도 데이터가 남는 볼륨을 만든다. WiFi 위에서 복제가 무너진 사건이 이 클러스터에서 가장 큰 장애였다. 노드 사이는 11-26 에 랜선 직결로 바꿨고, 그때 줄여 둔 복제본을 되돌리는 일이 남아 있다.
+> Longhorn 1.11.2 · `apps/operators/longhorn.yaml`, `apps/platform/storage-classes.yaml`, `components/platform/storage-classes/`
 
 ## 풀려는 문제
 
@@ -29,16 +29,19 @@ flowchart LR
 
 | StorageClass | 설정 | 쓰는 곳 |
 |---|---|---|
-| `longhorn-prod` (기본) | 삭제 정책 Retain | 일반 데이터. PVC 를 지워도 볼륨은 남는다 |
-| `longhorn-single` | 복제본 1, `dataLocality: best-effort` | CNPG 처럼 앱이 스스로 복제하는 DB, 임시 데이터 |
+| `longhorn-prod` (기본) | 복제본 2, 삭제 정책 Retain | 일반 데이터. PVC 를 지워도 볼륨은 남는다 |
+| `longhorn-single` | 복제본 1, 삭제 정책 Delete | CNPG, Kafka 처럼 앱이 스스로 복제하는 것, 임시 데이터 |
+
+둘 다 `dataLocality: best-effort` 라서 복제본 하나는 되도록 파드와 같은 노드에 둔다.
 
 `longhorn-prod` 는 실수로 PVC 를 지워도 데이터를 잃지 않도록 Retain 으로 했다. 대신 정리할 때 PV 와 Longhorn 볼륨을 따로 지워야 한다.
 `longhorn-single` 은 CloudNativePG 처럼 앱이 이미 인스턴스끼리 복제하는 경우를 위한 것이다. 거기에 Longhorn 복제까지 겹치면 같은 데이터를 이중으로 복제하게 된다.
 
 ## 결과
 
-- 2026-11-26 기준, 아래 WiFi 장애의 임시 조치(`engine-replica-timeout` 30, `concurrent-replica-rebuild-per-node-limit` 1)가 적용돼 있고, 붙어 있는(attached) 볼륨 17개가 모두 healthy 다.
-- 대신 지금은 복제본 1개짜리 볼륨이 많아서 노드 하나가 고장 나면 그 볼륨 데이터는 보호받지 못한다. 직결선 작업이 끝나야 원래 의도한 구성이 된다.
+- 2026-11-26 기준, 아래 WiFi 장애의 임시 조치(`engine-replica-timeout` 30, `concurrent-replica-rebuild-per-node-limit` 1)가 적용돼 있고, 붙어 있는(attached) 볼륨 17개가 모두 healthy 였다.
+- 2026-12-04 기준, 직결선은 연결됐지만 임시 조치는 Git 과 클러스터 양쪽에 그대로다. 붙어 있는 볼륨 18개 중 17개가 healthy, 1개가 degraded 이고, 전체 27개 볼륨 중 13개가 복제본 1개다.
+- 그래서 지금도 복제본 1개짜리 볼륨은 노드 하나가 고장 나면 데이터가 보호받지 못한다. 복제본 수와 두 설정을 되돌려야 원래 의도한 구성이 된다.
 
 ## 겪은 문제
 
@@ -67,21 +70,21 @@ flowchart TB
 
 두 설정은 Git(`apps/operators/longhorn.yaml`)과 실행 중인 Longhorn Setting 리소스 양쪽에 반영했다.
 
-**근본 해결 (예정).** 두 노드의 `eno1` 을 랜선으로 직접 연결하고, 노드끼리 오가는 트래픽만 그 선으로 보내는 계획을 런북으로 만들어 뒀다. 인터넷 쪽은 지금처럼 WiFi 를 쓴다. Cilium 의 VXLAN 터널 패킷도 리눅스 라우팅 테이블을 따르므로 상대 노드 IP 로 가는 /32 경로 하나만 추가하면 된다. 쿠버네티스, Cilium, Longhorn 설정은 바꾸지 않는다.
+**근본 해결: 노드 간 랜선 직결 (11-26).** 두 노드의 `eno1`(2.5G)을 랜선으로 직접 연결하고, 노드끼리 오가는 트래픽을 그 선으로 보내게 했다. 인터넷 쪽은 그대로 WiFi 를 쓴다. 처음 계획은 상대 노드 IP 로 가는 경로 하나만 추가하고 쿠버네티스 설정은 건드리지 않는 것이었는데, 실제로는 노드 IP 와 API 서버 주소까지 직결선 대역(`10.10.10.1` master, `10.10.10.2` worker)으로 옮겼다. WiFi 주소는 인터넷과 노트북의 kubectl 용으로만 남았다. 다음 날에는 같은 L2 가 된 김에 Cilium 을 VXLAN 터널에서 native routing 으로 바꿨다([네트워크](네트워크-Cilium-Gateway) 참고).
 
 ```mermaid
 flowchart LR
-  subgraph now["지금"]
+  subgraph now["전"]
     M1[kube-master] <-->|WiFi<br/>복제 + 인터넷| W1((공유기)) <--> K1[kube-worker]
   end
-  subgraph next["직결선 후"]
+  subgraph next["직결선 후 (지금)"]
     M2[kube-master] <-->|랜선 eno1<br/>노드 간 트래픽| K2[kube-worker]
     M2 -.-|WiFi<br/>인터넷| W2((공유기))
     K2 -.- W2
   end
 ```
 
-직결선을 연결하면 임시 조치를 되돌린다. 제한 시간 8초, 동시 재구축 5, 복제본 2.
+**남은 일: 임시 조치 되돌리기.** 직결선을 연결하면 임시 조치를 되돌리기로 했다(제한 시간 8초, 동시 재구축 5, 복제본 2). 12-04 현재 아직 되돌리지 않았다. 12-02 에는 이 상태가 다른 문제로 이어졌다. 복제본 재구축이 끝나지 않은 볼륨이 남아 있었고 동시 재구축 한도 1 때문에 다른 볼륨까지 막혀서, Prometheus 볼륨 확장이 거부됐다([운영 기록](운영-기록#prometheus-볼륨이-가득-차고-확장도-거부됨)).
 
 **배운 점.** 동기 복제 스토리지는 노드 사이 네트워크 품질에 그대로 묶인다. 장애가 스토리지에서 보였지만 원인은 네트워크였다.
 

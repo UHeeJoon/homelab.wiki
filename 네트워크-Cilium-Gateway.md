@@ -37,12 +37,12 @@ flowchart LR
 
 | Gateway | IP | 붙을 수 있는 네임스페이스 | 용도 |
 |---|---|---|---|
-| `public-gateway` | .201 | frontend, storage, keycloak | 서비스, 로그인, S3 |
-| `admin-gateway` | .202 | cicd, monitoring, security, storage, kube-system, aiops, mlops, argo | 관리 화면 |
+| `public-gateway` | .201 | frontend, storage, keycloak, demo | 서비스, 로그인, S3, kube-chatops 보안 실습용 데모 앱 |
+| `admin-gateway` | .202 | cicd, monitoring, security, storage, kube-system, aiops, mlops, argo, kubescope | 관리 화면 |
 
 Gateway 마다 `allowedRoutes` 로 HTTPRoute 를 붙일 수 있는 네임스페이스를 정해 뒀다. 목록에 없는 네임스페이스가 HTTPRoute 를 만들면 연결되지 않는다.
 
-**네트워크 정책은 기본 차단.** 플랫폼 네임스페이스마다 모든 트래픽을 막는 `default-deny` 를 깔고, 필요한 통신만 `<ns>-netpol` 로 열었다. 오퍼레이터 네임스페이스(cnpg-system, cert-manager, kserve, argo 등)에는 아직 차단을 걸지 않았다.
+**네트워크 정책은 기본 차단.** 플랫폼 네임스페이스(storage, monitoring, security, cicd, external-secrets, keycloak)마다 모든 트래픽을 막는 `default-deny` 를 깔고, 필요한 통신만 `<ns>-netpol` 로 열었다. 테넌트 네임스페이스에도 같은 기본 차단이 깔려 있다([테넌트 구조](테넌트-구조)). 오퍼레이터 네임스페이스(cnpg-system, cert-manager, kserve, argo 등)에는 아직 차단을 걸지 않았다.
 
 **일반 NetworkPolicy 로 안 되는 것은 CiliumNetworkPolicy 로.** Gateway 로 들어오는 트래픽, API 서버, 노드 자체는 네임스페이스가 아니라서 일반 NetworkPolicy 의 네임스페이스 선택자로 잡히지 않는다. Cilium 은 이런 대상을 "엔티티" 라는 이름으로 지정할 수 있다.
 
@@ -65,6 +65,13 @@ flowchart LR
   subgraph aiops["aiops ns"]
     A[agent]
   end
+  subgraph mlops["mlops ns"]
+    TR[학습 파이프라인]
+    PLN[policy-learn 파드]
+  end
+  subgraph ks["kubescope ns"]
+    KB[backend 파드]
+  end
   subgraph mon["monitoring ns: default-deny"]
     P[Prometheus :9090]
     L[Loki :3100]
@@ -73,14 +80,27 @@ flowchart LR
   M --> P
   M --> L
   A --> T
+  TR --> P
+  PLN --> L
+  KB --> P
+  KB --> L
 ```
 
 포트를 목적지 파드 기준으로 열었기 때문에 mcp 네임스페이스는 Prometheus 와 Loki 에만, aiops 네임스페이스는 Tempo 에만 닿는다.
 
+쓰는 곳이 늘 때마다 같은 방식으로 하나씩 더했다. 뒤로 갈수록 네임스페이스 전체가 아니라 **그 파드만** 고르도록 좁혔다.
+
+- `mlops` 의 학습 파이프라인이 Prometheus 에서 학습 데이터를 읽는다 (11-26).
+- KubeScope 의 backend 파드가 Prometheus 에서 사용량 추이를 읽고(`kubescope-backend-ingress`, 12-02), Loki 에서 격리된 파드의 Tetragon 이벤트를 읽는다(`kubescope-backend-loki-ingress`, 12-04).
+- `mlops` 의 정책 제안 학습 파드(`policy-learn`)가 Loki 에서 Tetragon 기록을 읽는다(`policy-learn-loki-ingress`, 12-04). 같은 `mlops` 의 다른 파드는 Loki 에 닿지 못한다. 이 기록이 어떻게 쓰이는지는 [Tetragon](Tetragon#라벨로-고르는-런타임-보호-12-04) 참고.
+
+반대 방향도 플랫폼이 연다. `storage` 의 MinIO 는 `mlops` 네임스페이스와 `aiops` 의 DB 파드(`aiops-pg`, 백업용)에서만 9000 포트로 들어올 수 있다(`minio-from-mlops`). `storage` 전체를 열면 MongoDB, Redis 까지 닿기 때문에 MinIO 파드만 골랐다.
+
 ## 결과
 
 - `public-gateway` 192.168.123.201, `admin-gateway` 192.168.123.202 가 모두 Programmed 상태.
-- argocd, grafana, kibana, vault, minio, hubble 은 admin, sapari, auth, storage 는 public Gateway 를 거쳐 터널로 공개돼 있다.
+- 플랫폼 화면인 argocd, grafana, kibana, vault, minio, hubble, workflows 는 admin, auth, storage 는 public Gateway 에 붙어 있다. 이 HTTPRoute 들은 이 저장소(`components/networking/routes/`)에 있다.
+- 테넌트 화면의 HTTPRoute 는 이 저장소에 없고 테넌트 네임스페이스에 있다: sapari, demo 는 public, n8n, mlflow, scope(KubeScope)는 admin. 12-04 기준 HTTPRoute 는 모두 14개다.
 - kube-chatops agent 는 외부로 `api.anthropic.com` 에만 나갈 수 있다.
 
 ## 겪은 문제

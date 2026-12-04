@@ -1,7 +1,7 @@
 # Tetragon
 
-> 노드마다 eBPF 로 프로세스 실행, 파일 접근, 네트워크 연결을 커널에서 보는 런타임 보안 기반. 정책에 걸리면 기록하거나 그 자리에서 프로세스를 종료한다. 첫 사용처는 kube-chatops 의 웹셸 차단 (재현 공격 2건 모두 커널에서 종료, 오탐 0).
-> 11-26 · Tetragon 1.8.0 (Helm, Argo CD) · `apps/operators/tetragon.yaml`, `apps/operators/tetragon-policies.yaml`, `components/operators/tetragon-policies/`
+> 노드마다 eBPF 로 프로세스 실행, 파일 접근, 네트워크 연결을 커널에서 보는 런타임 보안 기반. 정책에 걸리면 기록하거나 그 자리에서 프로세스를 종료한다. 첫 사용처는 kube-chatops 의 웹셸 차단 (재현 공격 2건 모두 커널에서 종료, 오탐 0). 12-04 부터는 파드에 라벨만 붙이면 어느 네임스페이스에서든 런타임 보호가 걸린다.
+> 11-26 설치, 12-04 런타임 보호 · Tetragon 1.8.0 (Helm, Argo CD) · `apps/operators/tetragon.yaml`, `apps/operators/tetragon-policies.yaml`, `components/operators/tetragon-policies/`
 
 ## 풀려는 문제
 
@@ -10,26 +10,73 @@
 ## 동작 방식
 
 - **설치**: DaemonSet (노드당 1개, hostNetwork) + 오퍼레이터. 오퍼레이터가 정책 CRD(`TracingPolicy`, `TracingPolicyNamespaced`)를 만든다.
-- **정책의 두 층**
+- **정책의 세 층**
 
-  | 종류 | 범위 | 누가 관리 | 용도 |
+  | 층 | 종류와 범위 | 누가 관리 | 하는 일 |
   |---|---|---|---|
-  | `TracingPolicy` | 클러스터 전체 | 플랫폼(이 저장소) | 기록만. 오탐을 먼저 본다 |
-  | `TracingPolicyNamespaced` | 한 ns | 테넌트 저장소 | 자기 ns 에서 차단(Sigkill)까지 |
+  | 클러스터 기록 | `TracingPolicy`, 모든 파드 | 플랫폼(이 저장소) | 기록만. 다른 워크로드의 오탐을 먼저 본다 |
+  | 런타임 보호 | `TracingPolicy`, 라벨이 붙은 파드만 | 플랫폼이 정책을 두고, 워크로드가 라벨로 고른다 | 라벨 값에 따라 기록 또는 차단(Sigkill) |
+  | 테넌트 차단 | `TracingPolicyNamespaced`, 한 ns | 테넌트 저장소 | 자기 ns 에서 차단(Sigkill)까지 |
 
   테넌트는 자기 네임스페이스의 파드에만 정책을 걸 수 있다. 다른 테넌트나 플랫폼 파드에는 영향을 주지 못한다.
 - **출력**
   - 이벤트 JSON → `export-stdout` 컨테이너 → Alloy → Loki (`{namespace="kube-system", container="export-stdout"}`)
   - 지표 → ServiceMonitor(15초) → Prometheus. `honorLabels` 라서 `namespace`, `pod` 는 이벤트가 난 파드 기준이다. 테넌트는 자기 ns 의 알림 규칙으로 그대로 쓸 수 있다.
-- **로그 양 제한**: Loki 로는 정책 이벤트 전부와 `demo` 의 실행 기록만 보낸다. 기본값은 모든 ns 의 모든 실행·종료를 보낸다.
+- **로그 양 제한**: 기본값은 모든 ns 의 모든 실행·종료를 내보내 로그가 크게 는다. 그래서 Loki 로는 정책에 걸린 이벤트 전부와, `demo` 네임스페이스 및 런타임 보호 라벨이 붙은 파드의 실행 기록만 보낸다.
 
-클러스터 전체 기록 정책은 두 개다: `webshell-audit`(웹 서버가 셸·다운로더 실행), `dropper-audit`(임시 경로·memfd 에 있는 파일 실행, 11-27 추가). memfd 실행은 runc 도 자기 복제에 써서 차단 전에 기록으로 먼저 본다.
+클러스터 전체 기록 정책은 다섯 개다. 처음에는 `webshell-audit` 하나였고 11-27 에 넷을 더했다.
+
+- `webshell-audit`: 웹 서버 프로세스(java, php, apache, nginx)가 셸·다운로더를 실행.
+- `dropper-audit`: 임시 경로나 메모리 파일(memfd)에 있는 프로그램 실행. memfd 실행은 runc 도 자기 복제에 써서 차단 전에 기록으로 먼저 본다.
+- `privesc-audit`: `su`, `sudo`, `nsenter` 같은 권한을 바꾸는 도구 실행과 setuid/setgid 비트 설정.
+- `webroot-tamper-audit`: 웹 서버·런타임 프로세스가 `/var/www`, `/etc`, `/usr` 에 쓰기.
+- `memory-tamper-audit`: ptrace 로 다른 프로세스에 붙기, 다른 프로세스 메모리에 쓰기, `/proc/<pid>/mem` 열기, `/etc/ld.so.preload` 쓰기. 새 프로그램을 띄우지 않고 이미 도는 프로세스 안으로 들어가는 길이라 위 넷에는 걸리지 않는다.
+
+같은 이름의 차단 정책(`webshell-block`, `dropper-block`, `privesc-block`, `webroot-tamper-block`)은 테넌트 저장소가 `demo` 네임스페이스에 건다.
+
+## 라벨로 고르는 런타임 보호 (12-04)
+
+**문제.** 차단 정책은 `demo` 네임스페이스에만 있었다. 다른 워크로드를 보호하려면 그 네임스페이스에 같은 정책을 복사해 넣어야 했고, 플랫폼 설정(어느 네임스페이스의 실행 기록을 내보낼지)에도 `demo` 가 이름으로 박혀 있었다. 보호 대상을 늘릴 때마다 정책과 플랫폼 설정을 둘 다 고쳐야 하는 구조다.
+
+**한 일.** 대상을 네임스페이스가 아니라 **파드 라벨**로 고르게 했다. 정책은 클러스터에 한 벌만 두고(`runtime-guard.yaml`, `TracingPolicy` 5개), 워크로드가 Deployment 의 파드 템플릿에 라벨을 붙여 스스로 들어온다.
+
+| 라벨 값 | 동작 |
+|---|---|
+| `kube-chatops.io/runtime-guard: audit` | 기록만 한다. 새 워크로드는 여기서 시작해 며칠 본 뒤 올린다 |
+| `kube-chatops.io/runtime-guard: enforce` | 아래 차단 정책이 걸리고, 기록 정책도 함께 걸린다 |
+
+정책 다섯 개가 하는 일은 이렇다.
+
+- `runtime-guard-recon-block` (enforce): 내려받기·정찰·원격 접속 도구(`curl`, `wget`, `nc`, `socat`, `nmap`, `ssh`, `scp`, `telnet`, `ftp` 등)를 실행하면 그 프로세스를 종료한다.
+- `runtime-guard-pkg-block` (enforce): 돌고 있는 컨테이너에 패키지를 까는 실행(`apt`, `dpkg`, `apk`, `pip`, `npm`, `yum`, `dnf`)을 종료한다. 이미지는 빌드 때 정해져야 한다.
+- `runtime-guard-tools-audit` (audit): 위 두 정책의 도구 실행을 기록만 한다. enforce 로 올려도 되는지 보는 자료다.
+- `runtime-guard-delete-audit` (둘 다): `/etc`, `/usr`, `/app`, `/var/www`, `/opt`, `/boot` 아래의 파일·폴더 지우기를 기록한다. 지금은 기록만이고, 평소 지우기가 0건인지 본 뒤 차단 정책을 따로 더할 계획이다.
+- `runtime-guard-mount-audit` (둘 다): mount 와 커널 모듈 올리기 시도를 기록한다. 권한을 버린 파드에서는 어차피 실패하지만 시도 자체가 신호다.
+
+셸은 막지 않는다. KubeScope 의 터미널 기능이 셸을 쓰기 때문이다.
+
+**알림.** 차단 정책에 걸리면 `RuntimeGuardBlocked` 알림(`tetragon-alerts.yaml`)이 Slack 과 KubeScope 채널로 간다. 규칙이 정책 이름을 `runtime-guard-…-block` 모양으로 고르기 때문에 네임스페이스를 가리지 않고, 나중에 더하는 차단 정책도 이름만 맞추면 처음부터 알림을 받는다. 그 프로세스만 종료하고 보고하며, 파드를 격리하지는 않는다.
+
+**실행 기록도 라벨 기준으로.** `apps/operators/tetragon.yaml` 의 내보내기 목록에 "이 라벨이 붙은 파드의 실행 기록" 을 더했다(값은 무엇이든). 라벨을 붙이면 차단·기록과 함께 평소 실행 기록이 Loki 에 쌓이고, 이것이 사고 조사의 근거이자 아래 정책 제안 학습의 재료가 된다.
+
+**기록에서 정책 제안으로.** `mlops` 네임스페이스의 정책 제안 학습 파드(`policy-learn`)가 Loki 의 Tetragon 기록을 읽는다. `monitoring` 은 기본 차단이라 플랫폼 쪽에 `policy-learn-loki-ingress` 를 더해 이 파드만 Loki(3100)에 닿게 했다. 학습이 낸 제안 중 사람이 승인한 정책은 n8n 이 PR 로 `components/operators/tetragon-policies/learned-policies.yaml` 에 덧붙이게 되어 있다. 손으로 쓴 정책 파일은 건드리지 않고 이 한 파일에만 쌓이므로 되돌리기는 revert 한 번이다. 머지는 사람이 한다. 아직 승인된 제안이 없어 파일은 없고, 첫 승인 때 생긴다.
+
+```mermaid
+flowchart LR
+  L[파드 라벨<br/>runtime-guard: audit / enforce] --> T[Tetragon<br/>runtime-guard 정책]
+  T -->|차단| A[RuntimeGuardBlocked<br/>Slack · KubeScope]
+  T -->|실행 기록| LK[(Loki)]
+  LK --> PL[mlops policy-learn<br/>정책 제안]
+  PL -->|사람이 승인| PR[PR: learned-policies.yaml]
+  PR -->|리뷰·머지| T
+```
 
 ## 결과
 
 - 웹셸 재현(PHP, Java) 2건 모두 셸이 실행되기 전에 종료, 웹 서버는 유지. 자세한 내용은 [kube-chatops 위키: 보안 탐지와 차단](https://github.com/UHeeJoon/kube-chatops/wiki/보안-탐지와-차단).
 - 클러스터 전체 기록 정책에서 다른 워크로드 오탐 0.
-- 노드당 메모리 약 360Mi, CPU 10m 이하.
+- 12-04 기준 클러스터 정책 10개(기록 5, 런타임 보호 5)와 `demo` 의 네임스페이스 정책 5개가 걸려 있다. 런타임 보호 라벨은 `demo` 의 `demo-app`, `waf`, `load-gen` 이 enforce, `attack-lab` 세 개가 audit 다.
+- 자원: 설치 직후(11-26) 노드당 메모리 약 360Mi 였고, 정책이 늘면서 500Mi 안팎이 됐다(7일 최대 628Mi). CPU 는 10m 대.
 
 ## 겪은 문제
 
@@ -41,7 +88,17 @@
 
 **쓰기 거부(Override)가 로드되지 않았다 (11-27).** 파일 쓰기만 실패시키는 정책은 커널 함수의 반환값을 바꿔야 한다. 이 커널(el10 6.12)은 `bpf_override_return` 이 없고(`tetra probe`: `override_return: false`), BPF LSM 훅은 Tetragon 1.8 의 프로그램이 검증기 한도(명령 100만 개)를 넘어 가장 단순한 정책도 실패했다. 남은 길은 fmod_ret 인데, Tetragon 은 kprobe_multi 로 붙인 함수에는 Override 를 허용하지 않는다. `extraArgs: { disable-kprobe-multi: "true" }` 로 끄고 나서 `/etc` 쓰기가 `Operation not permitted` 로 실패했다. 함수를 하나씩 붙여서 정책 로드가 조금 느려지는 것 말고 차이는 보이지 않았다. 이 값은 ConfigMap 이 아니라 파드 인자로 들어가고, 바꾸면 DaemonSet 이 롤링 재시작한다 (그동안 수 초 정책이 빈다).
 
+**Tetragon 이 죽어도 아무도 몰랐다 (12-03).** Tetragon 이 내려가거나 정책이 빠지면 그동안 차단과 기록이 꺼지는데 알림이 없었다. 파드가 죽는 것은 기본 규칙이 잡지만 "살아 있는데 정책이 빠진" 상태는 잡지 못한다. 그래서 지표 수집 실패, 정책 로드 실패, 노드마다 정책 수가 다름, 정책 수가 1시간 전보다 줄어듦, 메모리가 limit 의 85% 를 넘음을 알림으로 만들었다. 메모리 limit 도 1Gi 에서 1.5Gi 로 올렸다. OOM 으로 재시작하는 동안 차단이 꺼지기 때문이다.
+
+**busybox 이미지는 실행 파일 훅에 걸리지 않았다 (12-04).** busybox 이미지의 `/usr/bin/wget` 은 busybox 로 가는 링크라, 실제 실행 파일을 보는 훅에는 `busybox` 로 보인다. `pip`, `npm` 도 스크립트라 실제 실행 파일은 python, node 다. 그래서 차단 정책은 실행 파일 훅과 함께 시스템 호출(`execve`)에 넘긴 경로도 본다.
+
+**첫 번째 차단은 알림이 놓쳤다 (12-04).** Tetragon 은 파드의 첫 차단 때 카운터를 1 로 새로 만든다. `increase()` 는 없던 시계열이 생긴 것을 증가로 보지 않아 첫 차단이 빠졌다. "5분 전에는 없던 카운터" 를 조건에 함께 넣어 해결했다.
+
+**`rm -rf /` 한 번에 이벤트 수천 건 (12-04).** 지우기 기록은 파일마다 이벤트가 나온다. 지우기와 mount 기록은 1분에 한 번만 내보내게 했다.
+
 ## 기술 선택
+
+- **네임스페이스 대신 라벨.** 네임스페이스로 고르면 보호 대상을 늘릴 때마다 정책과 플랫폼 설정을 고쳐야 하고, 같은 네임스페이스 안에서 일부만 보호할 수 없다. 라벨이면 워크로드가 자기 매니페스트 한 줄로 들어오고 나간다. audit 에서 enforce 로 올리는 것도 라벨 값 하나를 바꾸는 커밋이다.
 
 - **Falco 대신 Tetragon.** 탐지와 커널 안 차단을 한 도구로 한다. CNI 인 Cilium 과 같은 팀이라 차트 저장소, 버전 주기, 운영 방식이 같다.
 - **Cilium 처럼 bootstrap 이 아니라 Argo CD 로.** Cilium 은 클러스터 네트워크라 Argo CD 보다 먼저 있어야 하지만, Tetragon 은 없어도 클러스터가 돈다. 그래서 일반 오퍼레이터처럼 GitOps 로 관리한다.
