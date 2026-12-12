@@ -31,6 +31,23 @@ flowchart LR
 
 **Cilium 을 CNI 로.** CNI 는 파드끼리 통신하게 해 주는 네트워크 플러그인이다. Cilium 을 native routing 으로 쓰고(11-27 VXLAN 터널에서 전환), kube-proxy 를 대신해 서비스 부하 분산도 맡겼다. 트래픽 흐름은 Hubble UI(`hubble.ascode.click`)로 본다. 11-27 부터 Hubble 이 흐름 지표(정책 차단, 외부 목적지, 포트, TCP, DNS, HTTP)를 네임스페이스·워크로드 라벨로 Prometheus 에 낸다(cilium-agent 9965, 약 1,600 시계열). 테넌트는 `source_namespace` 로 자기 흐름만 골라 알림을 만든다.
 
+**지난 흐름을 Loki 에 (12-06).** Hubble UI 와 Relay 는 노드마다 최근 흐름 4,095개만 메모리에 둔다. 이 클러스터에서는 몇 초 분량이라, 격리된 파드가 몇 분 전에 어디와 통신했는지는 볼 수 없었다. Cilium 의 **동적 흐름 내보내기**를 켜서 흐름을 cilium-agent 의 표준 출력으로 내보내고, 이미 돌고 있던 Alloy 가 다른 로그처럼 Loki 로 보낸다(`{namespace="kube-system", container="cilium-agent"}`). KubeScope 가 이것을 읽어 격리 경과에 "이 파드가 누구와 몇 번 통신했나" 를 넣는다.
+
+```mermaid
+flowchart LR
+  CA[cilium-agent<br/>노드마다] -->|동적 내보내기<br/>1분 집계, stdout| AL[Alloy]
+  AL --> LK[(Loki)]
+  LK --> KS[KubeScope<br/>격리 경과의 통신]
+```
+
+그대로 내보내면 노드당 분당 600줄·1.5MB 였다. 양을 줄이려고 세 가지를 걸었다.
+
+- **연결마다 한 번 나오는 것만.** 정책 판정(새 연결마다 한 번), 막힘(drop), L7(HTTP·DNS) 이벤트만 내보낸다. 패킷마다 나오는 추적 이벤트는 뺀다.
+- **기반 시설끼리는 뺀다.** 양 끝이 모두 `longhorn-system`, `storage`, `kube-system`, `monitoring` 인 흐름은 내보내지 않는다.
+- **1분 집계.** 출발·도착 파드, 포트, 판정, 막은 정책, HTTP 메서드·경로·코드, DNS 질의가 같은 흐름은 1분에 한 줄로 합친다. 상대가 파드가 아닐 때(노드, 클러스터 바깥)를 가르려고 상대 identity 도 집계 키에 넣었다.
+
+결과는 두 노드 합쳐 분당 160줄·85KB, 하루 약 120MB(압축 전)다. 설정은 `bootstrap/cilium-values.yaml` 의 `hubble.export.dynamic` 이고, 처음 켤 때만 agent 를 한 번 재시작했다. 그 뒤 거르개를 바꿀 때는 ConfigMap `cilium-flowlog-config` 만 바뀌고 재시작하지 않는다.
+
 **LoadBalancer IP 를 집 네트워크에서.** 클라우드가 아니라 LoadBalancer 타입 서비스에 IP 를 줄 곳이 없다. Cilium 의 LB-IPAM 으로 공유기 대역의 192.168.123.200-210 을 풀로 잡고, Gateway 두 개에 고정 IP 를 줬다.
 
 **입구를 둘로 나눔.**
@@ -68,6 +85,7 @@ flowchart LR
   subgraph mlops["mlops ns"]
     TR[학습 파이프라인]
     PLN[policy-learn 파드]
+    RJ[runtime-judge 파드]
   end
   subgraph ks["kubescope ns"]
     KB[backend 파드]
@@ -82,6 +100,7 @@ flowchart LR
   A --> T
   TR --> P
   PLN --> L
+  RJ --> L
   KB --> P
   KB --> L
 ```
@@ -92,7 +111,7 @@ flowchart LR
 
 - `mlops` 의 학습 파이프라인이 Prometheus 에서 학습 데이터를 읽는다 (11-26).
 - KubeScope 의 backend 파드가 Prometheus 에서 사용량 추이를 읽고(`kubescope-backend-ingress`, 12-02), Loki 에서 격리된 파드의 Tetragon 이벤트를 읽는다(`kubescope-backend-loki-ingress`, 12-04).
-- `mlops` 의 정책 제안 학습 파드(`policy-learn`)가 Loki 에서 Tetragon 기록을 읽는다(`policy-learn-loki-ingress`, 12-04). 같은 `mlops` 의 다른 파드는 Loki 에 닿지 못한다. 이 기록이 어떻게 쓰이는지는 [Tetragon](Tetragon#라벨로-고르는-런타임-보호-12-04) 참고.
+- `mlops` 의 정책 제안 학습 파드(`policy-learn`, 12-04)와 런타임 이상 판단 파드(`runtime-judge`, 12-05)가 Loki 에서 Tetragon 기록을 읽는다(`policy-learn-loki-ingress`, 앱 이름 두 개). 같은 `mlops` 의 다른 파드는 Loki 에 닿지 못한다. 이 기록이 어떻게 쓰이는지는 [Tetragon](Tetragon#라벨로-고르는-런타임-보호-12-04) 참고.
 
 반대 방향도 플랫폼이 연다. `storage` 의 MinIO 는 `mlops` 네임스페이스와 `aiops` 의 DB 파드(`aiops-pg`, 백업용)에서만 9000 포트로 들어올 수 있다(`minio-from-mlops`). `storage` 전체를 열면 MongoDB, Redis 까지 닿기 때문에 MinIO 파드만 골랐다.
 
@@ -125,7 +144,10 @@ flowchart LR
 
 native 는 노드가 같은 L2 에 있어야 한다. 다른 네트워크의 노드를 붙이면 터널로 되돌려야 한다.
 
+**흐름 내보내기가 비어 있어 고장으로 오해했다 (12-06).** 켠 직후 Loki 에 흐름이 한 줄도 없어 설정이 틀린 줄 알았다. 집계를 쓰면 줄이 60초마다 한꺼번에 나오고, 집계 줄에는 흐름의 시각이 없어 Loki 가 받은 시각이 기록 시각이 된다. 1분 넘게 기다리자 나왔다. 그래서 KubeScope 는 내보내기가 비어 있을 때 "켠 직후 1분은 비어 있는 것이 정상" 이라고 안내한다.
+
 ## 기술 선택
 
 - **포트 포워딩 대신 Cloudflare Tunnel.** 공인 IP 나 포트 개방 없이 HTTPS 공개가 된다. 대신 새 호스트를 열 때마다 터널 파일에 직접 추가해야 한다.
+- **흐름 저장은 Hubble 내보내기 + 기존 로그 길.** 흐름만 따로 저장하는 도구를 더하지 않고, 이미 있는 Alloy → Loki 길에 실었다. 저장소와 보관 기간, 권한이 다른 로그와 같아진다.
 - **Ingress 대신 Gateway API.** 입구 설정(플랫폼)과 경로 설정(테넌트)이 리소스 단위로 나뉘어, 테넌트는 HTTPRoute 만 만들고 Gateway 는 플랫폼이 관리할 수 있다.

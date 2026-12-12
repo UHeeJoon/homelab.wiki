@@ -30,7 +30,7 @@ flowchart LR
 3. 둘 다 통과하면 `promote` 작업이 `main` 을 `release` 로 fast-forward 한다. 강제 push 가 아니라서, `release` 가 `main` 의 조상이 아니면 실패한다. 의도한 동작이다.
 4. Argo CD 는 `release` 만 읽고 클러스터를 맞춘다.
 
-테넌트 저장소(kube-chatops-deploy)도 같은 모양이다. 거기서는 YAML 검사 대신 폴더 규칙 검사와 cosign 이미지 서명 검증이 들어간다. kubescope 저장소만 예외로, 아직 `release` 브랜치가 없어 Argo CD 가 `main` 을 바로 읽는다.
+테넌트 저장소(kube-chatops-deploy)도 같은 모양이다. 거기서는 YAML 검사 대신 폴더 규칙 검사와 cosign 이미지 서명 검증이 들어간다. kubescope 저장소만 예외로, 아직 `release` 브랜치가 없어 Argo CD 가 차트는 `main` 에서 바로 읽는다. 이 클러스터의 값은 이 저장소의 `release` 에서 읽으므로 값 변경은 위 검사를 거친다.
 
 Argo CD 가 읽는 구조는 **app-of-apps** 다. `root` 라는 Application 하나가 `apps/` 아래 파일을 읽어 나머지 Application 을 만든다.
 

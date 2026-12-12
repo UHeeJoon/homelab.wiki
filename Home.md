@@ -12,7 +12,7 @@
 - **비밀 값은 Git 밖에.** 비밀번호와 API 키는 Vault 에 두고, External Secrets Operator(ESO)가 쿠버네티스 Secret 으로 옮겨 준다.
 - **외부 공개는 터널로.** 공유기 포트를 열지 않고, Cloudflare Tunnel → Cilium Gateway → 서비스 경로로 `*.ascode.click` 을 연다.
 - **데이터는 Longhorn 볼륨에.** 두 노드 디스크를 묶어 복제되는 볼륨을 만든다.
-- **관측.** Prometheus, Grafana, Loki, Tempo, Alloy 로 메트릭·로그·트레이스를 모은다.
+- **관측과 알림.** Prometheus, Grafana, Loki, Tempo, Alloy 로 메트릭·로그·트레이스와 네트워크 흐름을 모은다. 경고·장애는 한국어 한 가지 틀로 Slack 에 올라가고, 풀리면 같은 글이 "해소" 로 바뀐다.
 - **오퍼레이터.** PostgreSQL(CloudNativePG), MinIO, Kafka(Strimzi), Elasticsearch(ECK), cert-manager, KServe, Argo Workflows 를 오퍼레이터로 운영한다.
 - **보안은 두 시점에서.** 배포할 때는 Kyverno 가 이미지 서명과 digest 고정을 확인해 어기면 거절하고, 실행 중에는 Tetragon 이 커널에서 프로세스 실행을 보고 기록하거나 종료한다. 런타임 보호는 파드에 라벨을 붙인 워크로드에만 걸린다.
 
@@ -54,7 +54,7 @@ flowchart TB
 |---|---|
 | 노드 | `kube-master` 192.168.123.105, `kube-worker` 192.168.123.100 (WiFi, 인터넷과 관리용). 노드끼리는 11-26 부터 랜선 직결(`eno1` 2.5G, `10.10.10.1` / `10.10.10.2`)로 통신한다 |
 | 네트워크 | Cilium (native routing, kube-proxy 대체), Gateway API, LoadBalancer IP 풀 192.168.123.200-210 |
-| 배포 | Argo CD 가 App 68개를 관리 (2026-12-04 기준 모두 Synced, Healthy) |
+| 배포 | Argo CD 가 App 68개를 관리 (2026-12-12 기준 모두 Synced, Healthy) |
 
 ## 올라가 있는 서비스 (테넌트)
 
@@ -62,7 +62,7 @@ flowchart TB
 
 - **sapari**: 원래 이 클러스터에서 돌던 애플리케이션. GitLab `sagopanda/sapari-helm-manifest` 저장소에서 `frontend`, `backend` 네임스페이스로 배포된다.
 - **kube-chatops**: Slack 으로 장애를 물어보면 AI 가 메트릭·로그를 조사해 답하는 AIOps 프로젝트. GitHub `UHeeJoon/kube-chatops-deploy` 저장소에서 `aiops`, `mcp`, `demo`, `mlops` 네임스페이스로 배포된다.
-- **kubescope**: 클러스터의 리소스 변화와 Event 를 모아 시간순으로 보여 주는 탐색기. GitHub `world-to-code/kube-scope` 저장소의 `deploy/kubescope` 폴더에서 `kubescope` 네임스페이스로 배포된다.
+- **kubescope**: 클러스터의 리소스 변화와 Event 를 모아 시간순으로 보여 주는 탐색기. GitHub `world-to-code/kube-scope` 저장소의 Helm 차트를 이 저장소의 values 로 `kubescope` 네임스페이스에 배포한다.
 
 ## 읽는 순서
 
@@ -74,9 +74,10 @@ flowchart TB
 6. [cert-manager](cert-manager): KServe 웹훅에 필요한 인증서 자동 발급.
 7. [KServe](KServe): 머신러닝 모델을 표준 API 로 서빙하는 기반.
 8. [Argo Workflows](Argo-Workflows): 모델 학습 파이프라인을 파드 단계로 돌리는 기반.
-9. [Tetragon](Tetragon): 커널에서 프로세스 실행을 보고 막는 런타임 보안 기반. 파드 라벨로 고르는 런타임 보호.
+9. [Tetragon](Tetragon): 커널에서 프로세스 실행을 보고 막는 런타임 보안 기반. 파드 라벨로 고르는 런타임 보호, 기록에서 학습한 차단 정책.
 10. [Kyverno](Kyverno): 배포 시점에 자체 이미지의 서명과 digest 고정을 확인하고, 어기면 거절한다.
-11. [운영 기록](운영-기록): 실제로 겪은 장애와 원인, 해결.
+11. [플랫폼 알림](플랫폼-알림): 경고·장애를 Slack 에 한국어 한 틀로, 묶음마다 글 하나, 해소는 원래 글을 고친다.
+12. [운영 기록](운영-기록): 실제로 겪은 장애와 원인, 해결.
 
 ## 관련 위키
 
