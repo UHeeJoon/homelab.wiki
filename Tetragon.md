@@ -60,7 +60,7 @@
 
 **실행 기록도 라벨 기준으로.** `apps/operators/tetragon.yaml` 의 내보내기 목록에 "이 라벨이 붙은 파드의 실행 기록" 을 더했다(값은 무엇이든). 라벨을 붙이면 차단·기록과 함께 평소 실행 기록이 Loki 에 쌓이고, 이것이 사고 조사의 근거이자 아래 정책 제안 학습의 재료가 된다.
 
-**기록에서 정책 제안으로.** `mlops` 네임스페이스의 정책 제안 학습 파드(`policy-learn`)가 Loki 의 Tetragon 기록을 읽는다. `monitoring` 은 기본 차단이라 플랫폼 쪽에 `policy-learn-loki-ingress` 를 더해 이 파드만 Loki(3100)에 닿게 했다. 제안은 Slack 카드로 오고, 사람이 승인하면 n8n 이 GitHub App(`kube-chatops-8dd0b9[bot]`) 이름으로 이 저장소에 PR 을 올린다. 머지는 사람이 한다.
+**기록에서 정책 제안으로.** `mlops` 네임스페이스의 정책 제안 학습 파드(`policy-learn`)가 Loki 의 Tetragon 기록을 읽는다. `monitoring` 은 기본 차단이라 플랫폼 쪽에 `policy-learn-loki-ingress` 를 더해 `mlops` 의 두 파드(정책 제안 학습 `policy-learn`, 런타임 이상 판단 `runtime-judge`)만 Loki(3100)에 닿게 했다. 제안은 Slack 카드로 오고, 사람이 승인하면 n8n 이 GitHub App(`kube-chatops-8dd0b9[bot]`) 이름으로 이 저장소에 PR 을 올린다. 머지는 사람이 한다.
 
 ```mermaid
 flowchart LR
@@ -87,7 +87,7 @@ flowchart LR
 
 정책 하나가 파일 하나다(`learned-<제안 id>.yaml`). 파일 머리에 제안 번호, 승인한 사람, 승인 시각, 값이 적혀 있다. 되돌리기는 그 파일을 지우는 PR 하나다. 이름은 제안 내용의 해시라 다른 제안끼리 겹치지 않고, 같은 제안을 두 번 승인해도 브랜치와 파일이 이미 있어 PR 이 두 번 생기지 않는다.
 
-**런타임 이상 판단의 재료 (12-05).** 같은 Loki 기록을 `mlops` 의 `runtime-judge` 도 1분마다 읽는다. 라벨 붙은 파드 안의 세션을 실행·시그널·지우기 기록으로 묶어 위험도와 이유를 매기고, 규칙에 걸리지 않은 행동(예: 들어온 사람이 다른 프로세스를 `kill`)도 `RuntimeSessionAnomalous`·`RuntimeSessionCritical` 알림으로 올린다. 이 파드도 `monitoring` 정책에 이름으로 더해 Loki 에만 닿게 했다. 판단 결과는 KubeScope 의 감사 기록·격리 경과에 함께 보인다.
+**런타임 이상 판단의 재료 (12-05).** 같은 Loki 기록을 `mlops` 의 `runtime-judge` 도 1분마다 읽는다. 라벨 붙은 파드 안의 세션을 실행·시그널·지우기 기록으로 묶어 위험도와 이유를 매기고, 규칙에 걸리지 않은 행동(예: 들어온 사람이 다른 프로세스를 `kill`)도 `RuntimeSessionAnomalous`·`RuntimeSessionCritical` 알림으로 올린다. 이 파드도 `monitoring` 정책에 이름으로 더해 Loki 에만 닿게 했다. 판단 결과는 KubeScope 의 보안 › 런타임 판단 화면에서 본다.
 
 ## 결과
 
