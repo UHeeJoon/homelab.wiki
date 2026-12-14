@@ -46,7 +46,10 @@ flowchart LR
 - **기반 시설끼리는 뺀다.** 양 끝이 모두 `longhorn-system`, `storage`, `kube-system`, `monitoring` 인 흐름은 내보내지 않는다.
 - **1분 집계.** 출발·도착 파드, 포트, 판정, 막은 정책, HTTP 메서드·경로·코드, DNS 질의가 같은 흐름은 1분에 한 줄로 합친다. 상대가 파드가 아닐 때(노드, 클러스터 바깥)를 가르려고 상대 identity 도 집계 키에 넣었다.
 
-결과는 두 노드 합쳐 분당 160줄·85KB, 하루 약 120MB(압축 전)다. 설정은 `bootstrap/cilium-values.yaml` 의 `hubble.export.dynamic` 이고, 처음 켤 때만 agent 를 한 번 재시작했다. 그 뒤 거르개를 바꿀 때는 ConfigMap `cilium-flowlog-config` 만 바뀌고 재시작하지 않는다.
+결과는 두 노드 합쳐 분당 160줄·85KB, 하루 약 120MB(압축 전)다.
+
+![Hubble 흐름 내보내기 양: 분당 1,200줄·3,000KB 에서 160줄·85KB 로](images/hubble-export-volume.png)
+ 설정은 `bootstrap/cilium-values.yaml` 의 `hubble.export.dynamic` 이고, 처음 켤 때만 agent 를 한 번 재시작했다. 그 뒤 거르개를 바꿀 때는 ConfigMap `cilium-flowlog-config` 만 바뀌고 재시작하지 않는다.
 
 **LoadBalancer IP 를 집 네트워크에서.** 클라우드가 아니라 LoadBalancer 타입 서비스에 IP 를 줄 곳이 없다. Cilium 의 LB-IPAM 으로 공유기 대역의 192.168.123.200-210 을 풀로 잡고, Gateway 두 개에 고정 IP 를 줬다.
 
@@ -113,6 +116,8 @@ flowchart LR
 - KubeScope 의 backend 파드가 Prometheus 에서 사용량 추이를 읽고(`kubescope-backend-ingress`, 12-02), Loki 에서 격리된 파드의 Tetragon 이벤트를 읽는다(`kubescope-backend-loki-ingress`, 12-04).
 - `mlops` 의 정책 제안 학습 파드(`policy-learn`, 12-04)와 런타임 이상 판단 파드(`runtime-judge`, 12-05)가 Loki 에서 Tetragon 기록을 읽는다(`policy-learn-loki-ingress`, 앱 이름 두 개). 같은 `mlops` 의 다른 파드는 Loki 에 닿지 못한다. 이 기록이 어떻게 쓰이는지는 [Tetragon](Tetragon#라벨로-고르는-런타임-보호-12-04) 참고.
 
+`cicd` 도 같은 방식이다. kube-chatops 수정안 루프의 agent 가 Argo CD API 로 앱의 소스와 렌더 결과를 읽어야 해서, `aiops` 의 agent 파드만 argocd-server 8080 에 들인다(`argocd-server-from-kube-chatops-agent`, 12-13). 계정과 권한은 [자동화 계정 권한](자동화-계정-권한) 참고.
+
 반대 방향도 플랫폼이 연다. `storage` 의 MinIO 는 `mlops` 네임스페이스와 `aiops` 의 DB 파드(`aiops-pg`, 백업용)에서만 9000 포트로 들어올 수 있다(`minio-from-mlops`). `storage` 전체를 열면 MongoDB, Redis 까지 닿기 때문에 MinIO 파드만 골랐다.
 
 ## 결과
@@ -130,13 +135,15 @@ flowchart LR
 
 **설정 파일과 실제 Cilium 이 달랐다 (11-27 해결).** 클러스터의 Cilium 은 VXLAN 터널(MTU 1350)로 돌고 있는데 `bootstrap/cilium-values.yaml` 에는 `native` 로 적혀 있었다. 이 파일로 `helm upgrade` 하면 라우팅 모드가 바뀐다. 파일을 실제에 맞추고(`routingMode: tunnel`, `MTU: 1350`, `bpf.masquerade`), `helm upgrade --dry-run=server` 의 렌더링을 현재 매니페스트와 비교해 지워지는 줄이 0 인 것을 확인한 뒤 Hubble 흐름 지표와 함께 올렸다(revision 13).
 
-**VXLAN 터널에서 native routing 으로 (11-27).** 노드 2대가 직결선으로 같은 L2 라서 파드 트래픽을 감쌀 이유가 없었다. 전환 전후를 iperf3 로 쟀다.
+**VXLAN 터널에서 native routing 으로 (11-27).** 노드 2대가 직결선([노드 직결선](노드-직결선))으로 같은 L2 라서 파드 트래픽을 감쌀 이유가 없었다. 전환 전후를 iperf3 로 쟀다.
 
 | 항목 | 터널 (VXLAN) | native |
 |---|---|---|
 | 노드 간 파드 처리량 (10초, 2회) | 1.55, 1.56 Gbps | 2.22, 2.35 Gbps |
 | TCP MSS | 1248 | 1448 |
 | 파드 MTU | 1350 | 1500 |
+
+![노드 간 파드 처리량: VXLAN 1.55·1.56Gbps, native 2.22·2.35Gbps](images/cilium-native-throughput.png)
 
 처리량이 약 47% 올랐다. 2.5G 링크를 거의 다 쓴다. 예상(5~15%)보다 컸던 이유는 캡슐화 50바이트보다 MTU 를 1350 으로 낮춰 둔 영향이 컸기 때문으로 보인다.
 

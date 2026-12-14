@@ -42,7 +42,7 @@ flowchart LR
 
 **자동 정리.** 끝난 워크플로는 7일 뒤 지우고(`ttlStrategy`), 성공한 파드는 바로 지운다(`podGC: OnPodSuccess`). 실패한 파드는 남겨서 로그를 볼 수 있게 했다.
 
-**UI 는 토큰 로그인만.** Argo Workflows 서버의 `server` 인증 모드는 UI 에 접속한 누구나 서버 계정 권한으로 워크플로를 실행할 수 있다. 외부에 노출될 수 있으니 토큰을 넣어야 하는 `client` 모드만 켰다. Keycloak SSO 연동 전까지는 아래처럼 임시 토큰을 만들어 로그인한다. 서버 계정 토큰이라 권한이 넓으니 8시간짜리로만 쓴다.
+**UI 는 토큰 로그인만.** Argo Workflows 서버의 `server` 인증 모드는 UI 에 접속한 누구나 서버 계정 권한으로 워크플로를 실행할 수 있다. 외부에 노출될 수 있으니 토큰을 넣어야 하는 `client` 모드만 켰다. [Keycloak](Keycloak) SSO 연동 전까지는 아래처럼 임시 토큰을 만들어 로그인한다. 서버 계정 토큰이라 권한이 넓으니 8시간짜리로만 쓴다.
 
 ```bash
 kubectl -n argo create token argo-workflows-server --duration=8h   # 앞에 "Bearer " 를 붙여 입력

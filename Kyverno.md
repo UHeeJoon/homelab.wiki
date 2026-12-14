@@ -9,6 +9,22 @@ kube-chatops 이미지는 GitHub Actions 가 빌드하고 cosign 으로 서명�
 
 ## 동작 방식
 
+```mermaid
+flowchart TB
+  A["파드 생성 요청<br/>Argo CD · 컨트롤러 · 오퍼레이터"] --> NS{"네임스페이스가<br/>kube-system · cicd 인가"}
+  NS -->|예| SKIP[웹훅을 거치지 않음]
+  NS -->|아니오| WH{Kyverno 웹훅 응답}
+  WH -->|"죽음 · 시간 초과<br/>failurePolicy Ignore"| PASS1[확인 없이 생성]
+  WH -->|응답| T{"aiops · mcp · mlops · demo 인가"}
+  T -->|아니오| PASS2[생성]
+  T -->|예| DG{"require-image-digest<br/>모든 컨테이너 이미지가 @sha256 고정<br/>사이드카 · init 포함"}
+  T -->|예| SG{"verify-kube-chatops-images<br/>ghcr.io/uheejoon/kube-chatops 이미지에<br/>build.yml@main 의 cosign 서명 · Rekor"}
+  DG -->|위반| X[거절]
+  SG -->|위반| X
+  DG -->|통과| OK["둘 다 통과하면 생성<br/>PolicyReport 에 pass"]
+  SG -->|통과| OK
+```
+
 - **설치**: admission 컨트롤러와 reports 컨트롤러만 띄운다. 변형·생성·정리 규칙은 쓰지 않으므로 background, cleanup 컨트롤러는 껐다.
 - **서명 확인** (`ImageValidatingPolicy verify-kube-chatops-images`)
   - 대상: `aiops`, `mcp`, `mlops`, `demo` 의 파드 중 `ghcr.io/uheejoon/kube-chatops/*` 이미지
@@ -47,7 +63,7 @@ kube-chatops 이미지는 GitHub Actions 가 빌드하고 cosign 으로 서명�
 
 ## 기술 선택
 
-- **Kyverno vs ValidatingAdmissionPolicy**: 단순 검증은 쿠버네티스 기본 기능으로 충분하다. 이미지 서명 확인은 레지스트리와 sigstore 를 조회해야 해서 기본 기능으로는 안 된다. 서명 확인 하나 때문에 도입했고, 그래서 범위를 그만큼만 잡았다.
+- **Kyverno vs ValidatingAdmissionPolicy**: 단순 검증은 쿠버네티스 기본 기능으로 충분하다. 이미지 서명 확인은 레지스트리와 sigstore 를 조회해야 해서 기본 기능으로는 안 된다. 서명 확인 하나 때문에 도입했고, 그래서 범위를 그만큼만 잡았다. 테넌트 권한 상승 방지(`tenant-guard`), 자동화 계정의 변경 모양([자동화 계정 권한](자동화-계정-권한)), KubeScope 사용자 변경([KubeScope](KubeScope)) 같은 나머지 admission 검사는 모두 ValidatingAdmissionPolicy 다.
 - **기록 모드로 시작**: 차단 모드에서 정책이 틀리면 테넌트 배포 전체가 멈춘다. 그래서 기록으로 며칠 보고 위반 0 을 확인한 뒤에 `Deny` 로 올렸다. 처음 계획은 서명 정책만 올리고 digest 검사는 외부 이미지 때문에 기록으로 두는 것이었는데, 외부 이미지를 전부 digest 로 고정할 수 있어서 둘 다 올렸다.
 - **`failurePolicy` 는 `Ignore` 로 유지**: `Fail` 로 두면 Kyverno 가 죽었을 때 테넌트 배포가 전부 막힌다. 대신 Kyverno 가 내려가 있는 동안은 확인 없이 통과한다는 것을 알고 쓴다.
 

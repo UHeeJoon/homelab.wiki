@@ -51,7 +51,7 @@ role   kube-chatops:  bound_service_account_names=eso-vault
 
 같은 날 sapari 의 `frontend` 도 공용 `vault-backend` 에서 뺐다. `frontend` 는 테넌트인데 플랫폼용 Store 를 쓰고 있어서 Vault 전체를 읽을 수 있는 위치였다. 전용 역할 `frontend` 와 SecretStore 를 만들어 자기 경로만 읽게 했다.
 
-현재 kube-chatops 경로에는 Slack 토큰, Anthropic API 키, n8n 암호화 키, MCP 서버용 토큰, agent API 토큰이 들어 있다.
+현재 kube-chatops 경로에는 Slack 토큰, Anthropic API 키, n8n 암호화 키, MCP 서버용 토큰, agent API 토큰, 그리고 12-13 부터 수정안 루프가 쓰는 Argo CD 읽기 토큰이 들어 있다. MinIO 의 테넌트 전용 사용자(`mlops`, `aiops-pg` 백업)도 키는 테넌트 경로에 두고, 플랫폼의 MinIO 준비 Job 과 테넌트가 같은 값을 읽는다([MinIO와 백업](MinIO와-백업)).
 
 **사람이 알 필요 없는 비밀번호는 자동 생성.** 클러스터 안에서만 쓰는 DB 비밀번호는 Vault 에 넣지 않고 ESO 의 Password generator 로 만든다. `refreshInterval: "0"` 이라 처음 한 번만 만들어진다. ExternalSecret 을 지우고 다시 만들면 새 비밀번호가 생기고, CloudNativePG 가 Secret 라벨 `cnpg.io/reload: "true"` 를 보고 DB 계정 비밀번호를 따라 바꾼다.
 
@@ -61,6 +61,20 @@ role   kube-chatops:  bound_service_account_names=eso-vault
 - Vault 는 재시작하면 봉인(sealed) 상태로 뜬다. 12-03 전까지는 사람이 직접 unseal 해야 했다. 아래 참고.
 
 **재부팅 뒤 unseal 을 자동으로 (12-03).** 노드를 재부팅하면 Vault 가 잠긴 채로 뜨고, 사람이 풀 때까지 ESO 갱신과 새 ExternalSecret 이 전부 실패했다. 알림도 없어서 잠긴 줄 모르고 지나갈 수 있었다. 두 가지를 더했다.
+
+```mermaid
+stateDiagram-v2
+  state "Sealed (잠김)" as Sealed
+  state "Unsealed (열림)" as Unsealed
+  state "VaultSealedOrDown 알림" as Alert
+  state "ESO 가 값을 다시 읽음" as Refresh
+  [*] --> Sealed: 노드 재부팅, Vault 재시작
+  Sealed --> Unsealed: vault-unsealer 가 키 파일로 unseal
+  Sealed --> Alert: 5분 넘게 준비 안 됨
+  Alert --> Unsealed: 사람이 확인 후 unseal
+  Unsealed --> Refresh
+  Refresh --> [*]
+```
 
 - `vault-unsealer` 파드가 Vault 상태를 계속 확인하다가 sealed 면 unseal 키를 넣는다. 키는 Secret `security/vault-unseal-keys` 에 있고, 이 Secret 은 Git 에 두지 않고 사람이 직접 만든다. 파드는 ServiceAccount 토큰도 RBAC 도 없이 키 파일만 마운트해 읽고, 키와 응답은 로그에 남기지 않는다.
 - Vault 가 5분 넘게 준비되지 않으면 `VaultSealedOrDown`, 파드가 10분째 없으면 `VaultAbsent` 알림이 Slack 으로 간다.

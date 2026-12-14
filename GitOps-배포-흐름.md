@@ -1,6 +1,6 @@
 # GitOps 배포 흐름
 
-> 클러스터에 무엇이 떠 있어야 하는지는 Git 이 정하고, Argo CD 가 클러스터를 그 상태로 맞춘다. 사람은 `main` 에만 올리고, 검사를 통과한 커밋만 `release` 로 승격된다.
+> 클러스터에 무엇이 떠 있어야 하는지는 Git 이 정하고, Argo CD 가 클러스터를 그 상태로 맞춘다. 변경은 PR 로 `main` 에 들어가고, 검사를 통과한 커밋만 `release` 로 승격된다.
 > Argo CD v3.4.3 (ns `cicd`) · `bootstrap/root-app.yaml`, `apps/`, `.github/workflows/ci.yml`
 
 ## 풀려는 문제
@@ -15,18 +15,20 @@
 
 ```mermaid
 flowchart LR
-  D([사람]) -->|push| M[main]
+  D([사람]) -->|브랜치 push| B[작업 브랜치<br/>fix/** 포함]
+  B -->|PR 머지| M[main]
+  B --> CI1[gitleaks · YAML 검사<br/>승격 없음]
   M --> G[gitleaks]
   G --> Y[YAML 검사]
-  Y --> P[promote<br/>deploy key]
+  Y --> P["promote<br/>environment promote 의 deploy key"]
   P -->|fast-forward| R[release]
   R --> A[Argo CD<br/>자동 동기화]
   A --> K[(클러스터)]
   D -.-x|Ruleset 으로 금지| R
 ```
 
-1. 사람은 `main` 에 push 한다.
-2. GitHub Actions 가 **gitleaks**(커밋에 비밀 값이 들어갔는지 찾는 도구)와 YAML 파싱 검사를 돌린다.
+1. 변경은 브랜치에서 만들어 PR 로 `main` 에 머지한다. 브랜치에서도 같은 검사가 돈다.
+2. `main` 에 들어오면 GitHub Actions 가 **gitleaks**(커밋에 비밀 값이 들어갔는지 찾는 도구)와 YAML 파싱 검사를 돌린다.
 3. 둘 다 통과하면 `promote` 작업이 `main` 을 `release` 로 fast-forward 한다. 강제 push 가 아니라서, `release` 가 `main` 의 조상이 아니면 실패한다. 의도한 동작이다.
 4. Argo CD 는 `release` 만 읽고 클러스터를 맞춘다.
 
@@ -50,9 +52,19 @@ flowchart TB
 
 ## 한 일
 
-**`release` 브랜치는 CI 만 갱신하게.** GitHub Ruleset 으로 `release` 에 대한 직접 push, 삭제, force-push 를 막고, 쓰기 권한이 있는 deploy key 하나만 예외로 뒀다. CI 는 이 키(`PROMOTE_DEPLOY_KEY`)로 push 한다. 기본 `GITHUB_TOKEN` 으로는 보호 규칙을 우회할 수 없어서 deploy key 를 따로 만들었다. `main` 에도 삭제와 force-push 를 막아 기록을 보존한다.
+**브랜치 규칙 세 개.** GitHub Ruleset 으로 두 브랜치를 지킨다.
 
-**Argo CD 자신은 GitOps 밖에.** `bootstrap/` 에는 Argo CD 설정 값과 Cilium 설정 값이 있다. 이 둘은 Argo CD 가 관리하지 않고 `helm upgrade` 로 직접 설치한다. Argo CD 가 자기 자신이나 네트워크를 잘못 바꾸면 복구할 길이 없어지기 때문이다.
+| Ruleset | 대상 | 규칙 | 예외 |
+|---|---|---|---|
+| `release-protect` | `release` | 직접 push, 삭제, force-push 금지 | 쓰기 권한이 있는 deploy key 하나 |
+| `main-protect` | `main` | 삭제, force-push 금지 | 없음 |
+| `main-pr` (12-13) | 기본 브랜치 `main` | PR 로만 머지 (필수 승인 0) | 저장소 관리자 |
+
+CI 는 deploy key(`PROMOTE_DEPLOY_KEY`)로 `release` 에 push 한다. 기본 `GITHUB_TOKEN` 으로는 보호 규칙을 우회할 수 없어서 deploy key 를 따로 만들었다.
+
+**PR 필수와 배포 키 격리 (12-13).** kube-chatops 의 수정안 루프가 이 저장소에 `fix/` 브랜치와 PR 을 올리게 되면서 두 가지를 바꿨다. 첫째, `main-pr` 규칙으로 `main` 에는 PR 머지로만 들어가게 했다. 자동화는 `main` 에 바로 쓸 수 없고, 관리자의 직접 push 만 우회로 남는다. 둘째, 배포 키를 저장소 비밀에서 GitHub environment `promote` 의 비밀로 옮겼다. 이 environment 는 `main` 브랜치에서만 쓸 수 있다. 저장소 비밀은 어느 브랜치의 워크플로에서도 꺼낼 수 있어서, `fix/` 브랜치의 워크플로를 고치면 배포 키를 읽을 수 있었다. CI 는 `fix/**` 브랜치에서도 검사를 돌리지만 승격은 하지 않는다. 수정안 루프의 다른 권한은 [자동화 계정 권한](자동화-계정-권한) 참고.
+
+**Argo CD 자신은 GitOps 밖에.** `bootstrap/` 에는 Argo CD 설정 값과 Cilium 설정 값이 있다. 이 둘은 Argo CD 가 관리하지 않고 `helm upgrade` 로 직접 설치한다. Argo CD 가 자기 자신이나 네트워크를 잘못 바꾸면 복구할 길이 없어지기 때문이다. 그래서 Argo CD 로컬 계정(`kube-chatops-fix`, 12-13)처럼 `bootstrap/argocd-values.yaml` 을 바꾼 커밋은 머지만으로 반영되지 않고 `helm upgrade` 를 따로 해야 한다.
 
 **AppProject 로 분류.** AppProject 는 Argo CD 에서 "이 App 들은 어느 저장소를 읽고 어느 네임스페이스에 배포할 수 있다" 를 정하는 묶음이다. `platform`, `operators`, `secrets`, `data`, `observability`, `networking` 과 테넌트용 `sapari`, `kube-chatops`, `kubescope` 로 나눴다. 각 Project 의 소스 저장소에는 실제로 쓰는 저장소만 넣었다. 그래서 새 Helm 저장소를 쓰려면 먼저 Project 에 추가해야 한다.
 
@@ -71,7 +83,7 @@ flowchart TB
 ## 결과
 
 - 2026-12-12 기준 Argo CD 가 관리하는 App 68개가 모두 `Synced`, `Healthy` (11-26 에는 49개였다).
-- 클러스터 변경은 모두 `homelab` 저장소 커밋으로 남는다. 예를 들어 Argo CD 컨트롤러 메모리를 늘린 일, 네트워크 정책을 연 일이 각각 커밋 하나다.
+- 클러스터 변경은 모두 `homelab` 저장소 커밋으로 남는다. 예를 들어 Argo CD 컨트롤러 메모리를 늘린 일, 네트워크 정책을 연 일이 각각 커밋 하나다. 12-06 첫 PR(학습한 Tetragon 정책) 뒤로 12-14 까지 PR 15개가 머지됐고, `main-pr` 규칙이 생긴 12-13 뒤로는 모든 변경이 PR 로 들어왔다.
 
 ## 겪은 문제
 

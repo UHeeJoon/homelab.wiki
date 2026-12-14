@@ -37,6 +37,8 @@ flowchart LR
 `longhorn-prod` 는 실수로 PVC 를 지워도 데이터를 잃지 않도록 Retain 으로 했다. 대신 정리할 때 PV 와 Longhorn 볼륨을 따로 지워야 한다.
 `longhorn-single` 은 CloudNativePG 처럼 앱이 이미 인스턴스끼리 복제하는 경우를 위한 것이다. 거기에 Longhorn 복제까지 겹치면 같은 데이터를 이중으로 복제하게 된다.
 
+**볼륨은 온라인으로 늘린다.** Longhorn 볼륨은 파드를 멈추지 않고 늘릴 수 있다. 줄이는 것은 안 된다. Prometheus(12-02, 5Gi → 20Gi)와 MinIO(12-14, 볼륨 4개 10Gi → 20Gi)를 이렇게 늘렸다. MinIO 처럼 StatefulSet 이 만든 PVC 는 `volumeClaimTemplates` 를 바꿀 수 없어서 PVC 를 직접 patch 하고, Git 의 값에는 주석으로 실제 크기를 남긴다([MinIO와 백업](MinIO와-백업)). 확장 전에 볼륨의 `Scheduled` 가 True 인지 본다. False 면 확장이 거부된다([운영 기록](운영-기록#prometheus-볼륨이-가득-차고-확장도-거부됨)).
+
 ## 결과
 
 - 2026-11-26 기준, 아래 WiFi 장애의 임시 조치(`engine-replica-timeout` 30, `concurrent-replica-rebuild-per-node-limit` 1)가 적용돼 있고, 붙어 있는(attached) 볼륨 17개가 모두 healthy 였다.
@@ -47,9 +49,9 @@ flowchart LR
 
 ### WiFi 위에서 볼륨 복제가 연쇄로 무너짐 (2026-11)
 
-**증상.** MinIO, PostgreSQL, Redis 볼륨이 반복해서 faulted 상태가 됐다. 파드는 재시작 횟수가 올라가지 않은 채 새로 만들어졌고, PostgreSQL 은 상태 확인(probe)에서 500 을 냈다.
+MinIO, PostgreSQL, Redis 볼륨이 반복해서 faulted 상태가 됐다. 파드는 재시작 횟수가 올라가지 않은 채 새로 만들어졌고, PostgreSQL 은 상태 확인(probe)에서 500 을 냈다.
 
-**원인.** 두 노드 모두 유선(`eno1`)은 꺼져 있고 WiFi(`wlp1s0`)로만 연결돼 있었다. 노드 간 왕복 시간이 12ms 에서 600ms 까지 튀었다. 그러다 다른 노드의 복제본 응답이 제한 시간 8초를 넘기면 Longhorn 은 그 복제본을 faulted 로 보고 새로 재구축한다. 재구축은 볼륨 전체를 WiFi 로 복사하니 WiFi 가 가득 차고, 그 때문에 다른 볼륨까지 시간 초과가 나는 연쇄가 일어났다.
+두 노드 모두 유선(`eno1`)은 꺼져 있고 WiFi(`wlp1s0`)로만 연결돼 있었다. 노드 간 왕복 시간이 12ms 에서 600ms 까지 튀었다. 그러다 다른 노드의 복제본 응답이 제한 시간 8초를 넘기면 Longhorn 은 그 복제본을 faulted 로 보고 새로 재구축한다. 재구축은 볼륨 전체를 WiFi 로 복사하니 WiFi 가 가득 차고, 그 때문에 다른 볼륨까지 시간 초과가 나는 연쇄가 일어났다.
 볼륨이 예기치 않게 떨어지면 Longhorn 이 파드를 지우는 설정(`auto-delete-pod-when-volume-detached-unexpectedly=true`)이 켜져 있어서, 파드가 재시작이 아니라 삭제 후 재생성된 것이다.
 
 ```mermaid
@@ -70,7 +72,7 @@ flowchart TB
 
 두 설정은 Git(`apps/operators/longhorn.yaml`)과 실행 중인 Longhorn Setting 리소스 양쪽에 반영했다.
 
-**근본 해결: 노드 간 랜선 직결 (11-26).** 두 노드의 `eno1`(2.5G)을 랜선으로 직접 연결하고, 노드끼리 오가는 트래픽을 그 선으로 보내게 했다. 인터넷 쪽은 그대로 WiFi 를 쓴다. 처음 계획은 상대 노드 IP 로 가는 경로 하나만 추가하고 쿠버네티스 설정은 건드리지 않는 것이었는데, 실제로는 노드 IP 와 API 서버 주소까지 직결선 대역(`10.10.10.1` master, `10.10.10.2` worker)으로 옮겼다. WiFi 주소는 인터넷과 노트북의 kubectl 용으로만 남았다. 다음 날에는 같은 L2 가 된 김에 Cilium 을 VXLAN 터널에서 native routing 으로 바꿨다([네트워크](네트워크-Cilium-Gateway) 참고).
+**근본 해결: 노드 간 랜선 직결 (11-26).** 구성과 절차는 [노드 직결선](노드-직결선). 두 노드의 `eno1`(2.5G)을 랜선으로 직접 연결하고, 노드끼리 오가는 트래픽을 그 선으로 보내게 했다. 인터넷 쪽은 그대로 WiFi 를 쓴다. 처음 계획은 상대 노드 IP 로 가는 경로 하나만 추가하고 쿠버네티스 설정은 건드리지 않는 것이었는데, 실제로는 노드 IP 와 API 서버 주소까지 직결선 대역(`10.10.10.1` master, `10.10.10.2` worker)으로 옮겼다. WiFi 주소는 인터넷과 노트북의 kubectl 용으로만 남았다. 다음 날에는 같은 L2 가 된 김에 Cilium 을 VXLAN 터널에서 native routing 으로 바꿨다([네트워크](네트워크-Cilium-Gateway) 참고).
 
 ```mermaid
 flowchart LR
@@ -84,7 +86,7 @@ flowchart LR
   end
 ```
 
-**남은 일: 임시 조치 되돌리기.** 직결선을 연결하면 임시 조치를 되돌리기로 했다(제한 시간 8초, 동시 재구축 5, 복제본 2). 12-12 현재 아직 되돌리지 않았다. 12-02 에는 이 상태가 다른 문제로 이어졌다. 복제본 재구축이 끝나지 않은 볼륨이 남아 있었고 동시 재구축 한도 1 때문에 다른 볼륨까지 막혀서, Prometheus 볼륨 확장이 거부됐다([운영 기록](운영-기록#prometheus-볼륨이-가득-차고-확장도-거부됨)).
+**남은 일: 임시 조치 되돌리기.** 직결선을 연결하면 임시 조치를 되돌리기로 했다(제한 시간 8초, 동시 재구축 5, 복제본 2). 12-14 현재 아직 되돌리지 않았다(`apps/operators/longhorn.yaml` 에 30초·1 그대로). 12-02 에는 이 상태가 다른 문제로 이어졌다. 복제본 재구축이 끝나지 않은 볼륨이 남아 있었고 동시 재구축 한도 1 때문에 다른 볼륨까지 막혀서, Prometheus 볼륨 확장이 거부됐다([운영 기록](운영-기록#prometheus-볼륨이-가득-차고-확장도-거부됨)).
 
 **배운 점.** 동기 복제 스토리지는 노드 사이 네트워크 품질에 그대로 묶인다. 장애가 스토리지에서 보였지만 원인은 네트워크였다.
 
